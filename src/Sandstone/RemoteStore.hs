@@ -28,6 +28,10 @@ import Data.Default
 import Data.HashSet (HashSet)
 import Data.HashSet qualified as HashSet
 import Data.List qualified as List
+import Data.Map qualified as Map
+import Data.Map.Monoidal (getMonoidalMap)
+import Data.Text qualified as T
+import Data.These (These (..), fromThese)
 import Data.Set qualified as Set
 import Data.Some
 import Data.Text (Text)
@@ -176,12 +180,45 @@ realiseDerivation drv =
     (Set.singleton $ DerivedPath_Built (SingleDerivedPath_Opaque drv) OutputsSpec_All)
     BuildMode_Normal
 
-derivationATerm :: MonadFail m => StoreDir -> Derivation -> m Text
-derivationATerm sd drv = do
-  tradInputs <- case inputsToTraditional (inputs drv) of
-    Left badPath -> fail $ "dynamic derivation inputs cannot be rendered as ATerm: " <> show badPath
-    Right is -> pure is
-  pure $ TL.toStrict $ TLB.toLazyText $ ATerm.buildTraditionalDerivation sd $ withoutName drv
-    { outputs = fromSpecificOutputs sd (name drv) (outputs drv)
-    , inputs = tradInputs
-    }
+-- | Uses the @xp-dyn-drv@ format version when an input is an output of
+-- a dynamic derivation.
+derivationATerm :: Applicative m => StoreDir -> Derivation -> m Text
+derivationATerm sd drv = pure $ withVersion $ TL.toStrict $ TLB.toLazyText $
+  ATerm.buildTraditionalDerivationWith
+    inputsBuilder
+    (\_ -> ATerm.buildFreeformDerivationOutput sd)
+    (withoutName drv{ outputs = fromSpecificOutputs sd (name drv) (outputs drv) })
+  where
+    drvInputs = Map.toList $ getMonoidalMap $ unDerivedPathMap $ drvs $ inputs drv
+
+    isDynamic (ChildNode node) = case node of
+      This _ -> False
+      _ -> True
+
+    withVersion aterm
+      | any (isDynamic . snd) drvInputs
+      , Just rest <- T.stripPrefix "Derive(" aterm = "DrvWithVersion(\"xp-dyn-drv\"," <> rest
+      | otherwise = aterm
+
+    inputsBuilder _ =
+      listOf (\(drvPath, node) -> "(" <> quoted (storePathToText sd drvPath) <> "," <> nodeBuilder node <> ")") drvInputs
+        <> ","
+        <> listOf (quoted . storePathToText sd) (Set.toList $ srcs $ inputs drv)
+
+    nodeBuilder (ChildNode node) =
+      let (outputNames, children) = fromThese mempty mempty node
+          outputNamesBuilder = listOf (quoted . outputNameToText) (Set.toList outputNames)
+      in if null children
+        then outputNamesBuilder
+        else "(" <> outputNamesBuilder <> ","
+          <> listOf
+              (\(outputName, child) -> "(" <> quoted (outputNameToText outputName) <> "," <> nodeBuilder child <> ")")
+              (Map.toList $ getMonoidalMap children)
+          <> ")"
+
+    listOf _ [] = "[]"
+    listOf element (first : rest) = "[" <> element first <> foldMap (\next -> "," <> element next) rest <> "]"
+
+    -- Store paths and output names do not contain characters that
+    -- ATerm escapes.
+    quoted text = "\"" <> TLB.fromText text <> "\""
