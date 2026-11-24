@@ -1,0 +1,264 @@
+{-# Language NamedFieldPuns #-}
+-- | Write one compile derivation per module for a set of modules that
+-- are compiled with the same @ghc@ flags, such as the modules of one
+-- library or executable.
+--
+-- Each derivation runs @ghc -c@ on one source file in a working
+-- directory that the caller describes with 'CompileOptions', so the
+-- interfaces and objects are the ones @ghc --make@ would have written
+-- there with the same flags.
+module Sandstone.CompileModules
+  ( CompileOptions (..)
+  , WorkingDirectoryEntry (..)
+  , writeModuleDerivations
+  , writeModuleTreeDerivation
+  , storeNameify
+  , shellQuote
+  ) where
+
+import Prelude hiding (log)
+
+import Control.Monad.Trans.State
+import Control.Monad.Trans.Class
+import Data.Char (isAlphaNum)
+import Data.Graph
+import Data.Map (Map)
+import Data.Map qualified as Map
+import Data.List.NonEmpty qualified as NEL
+import Data.Text (Text)
+import Data.Text qualified as T
+import Data.Vector qualified as V
+import System.Nix.DerivedPath
+import System.Nix.Derivation
+import System.Nix.JSON ()
+import System.Nix.Placeholder
+import System.Nix.StorePath
+
+import Sandstone.GhcMakefile.Graph
+import Sandstone.WriteDerivation
+  ( StoreOperations(..)
+  , DrvMemo
+  , out, object, interface
+  , outputsFromList
+  , bad
+  )
+
+-- | A file or directory that every compile derivation copies into its
+-- working directory before @ghc@ runs.
+data WorkingDirectoryEntry = WorkingDirectoryEntry
+  { relativePath :: Text
+  , contents :: SingleDerivedPath
+  } deriving (Eq, Ord, Show)
+
+data CompileOptions = CompileOptions
+  { ghcPath :: SingleDerivedPath
+  , bashPath :: SingleDerivedPath
+  , coreutilsPath :: SingleDerivedPath
+  , lndirPath :: SingleDerivedPath
+  , buildPlatform :: Text
+  -- | The flags of every @ghc -c@ call, without source files or
+  -- module names.
+  , ghcFlags :: [Text]
+  -- | Where the flags make @ghc@ write objects and interfaces,
+  -- relative to the working directory, such as @dist/build@.
+  , outputDirectory :: Text
+  -- | Store objects that the flags name, such as package databases.
+  , flagInputs :: [SingleDerivedPath]
+  , workingDirectoryEntries :: [WorkingDirectoryEntry]
+  } deriving (Eq, Ord, Show)
+
+-- | Write the compile derivation of every module in the graph, and
+-- return each module's derivation.
+writeModuleDerivations
+  :: MonadFail m
+  => (Text -> m ())
+  -> StoreDir
+  -> StoreOperations m
+  -> CompileOptions
+  -> FilePath
+  -- ^ The directory that the source paths are relative to.
+  -> (Module -> FilePath)
+  -- ^ The source file of a module. The compile derivation puts it at
+  -- the same relative path in its working directory.
+  -> Graph
+  -> (Vertex -> (Module, b, [Module]))
+  -> m DrvMemo
+writeModuleDerivations log storeDir ops options sourceRoot sourcePath graph lookupVertex = do
+  let moduleOf = (\(a, _, _) -> a) . lookupVertex
+  -- GHC demand-loads interfaces beyond the direct imports whenever a
+  -- dependency's signatures or unfoldings mention deeper modules, so
+  -- every module gets the transitive closure.
+  let todo = [ (moduleOf v, [moduleOf w | w <- reachable graph v, w /= v]) | v <- reverseTopSort graph ]
+  flip execStateT Map.empty $ mapM_
+    (\(module', dependencies) -> do
+      memo <- get
+      drvPath <- lift $ writeModuleDerivation log storeDir ops options sourceRoot sourcePath memo module' dependencies
+      modify $ Map.insert module' drvPath)
+    todo
+
+writeModuleDerivation
+  :: forall m
+  .  MonadFail m
+  => (Text -> m ())
+  -> StoreDir
+  -> StoreOperations m
+  -> CompileOptions
+  -> FilePath
+  -> (Module -> FilePath)
+  -> DrvMemo
+  -> Module
+  -> [Module]
+  -> m StorePath
+writeModuleDerivation log storeDir ops options sourceRoot sourcePath memo module' dependencies = do
+    let dottedName = T.intercalate "." (NEL.toList $ moduleName module')
+
+    Right source <- insertFileFromPath ops
+      (sourceRoot <> "/" <> sourcePath module')
+      (storeNameify $ dottedName <> "." <> sourceExt module')
+
+    Just dependencyDrvs <- pure $ traverse (flip Map.lookup memo) dependencies
+
+    let rendered = pathOrPlaceholderFromSingleDerivedPath storeDir
+    let ghc = rendered (ghcPath options)
+    let bash = rendered (bashPath options)
+    let coreutils = rendered (coreutilsPath options)
+    let lndir = rendered (lndirPath options)
+
+    let relativeSource = T.pack (sourcePath module')
+    let built ext = outputDirectory options <> "/" <> T.pack (pathNoExt module') <> "." <> ext
+    let objectOutput ext = "$object/" <> T.pack (pathNoExt module') <> "." <> ext
+    let interfaceOutput ext = "$interface/" <> T.pack (pathNoExt module') <> "." <> ext
+    let objectExtension = objectExt module'
+    let interfaceExtension = interfaceExt module'
+    let dynamicToo = "-dynamic-too" `elem` ghcFlags options
+
+    Right drvPath <- insertDerivation ops $ Derivation
+      { name = bad $ storeNameify $ "compile-" <> dottedName
+      , outputs = outputsFromList [object, interface]
+      , inputs = foldMap
+          derivationInputsFromSingleDerivedPath
+          $ SingleDerivedPath_Opaque source
+          : ghcPath options
+          : bashPath options
+          : coreutilsPath options
+          : lndirPath options
+          : flagInputs options
+          <> (contents <$> workingDirectoryEntries options)
+          <> (flip SingleDerivedPath_Built interface . SingleDerivedPath_Opaque <$> dependencyDrvs)
+      , platform = buildPlatform options
+      , builder = bash <> "/bin/bash"
+      , args = V.fromList
+          [ "-c"
+          , T.intercalate ";" $
+            [ "set -eu"
+            , "mkdir -p " <> shellQuote (outputDirectory options)
+            ]
+            <>
+            fmap
+              (\dependencyDrv -> T.unwords
+                [ lndir <> "/bin/lndir"
+                , "-silent"
+                , rendered $ SingleDerivedPath_Built (SingleDerivedPath_Opaque dependencyDrv) interface
+                , shellQuote (outputDirectory options)
+                ])
+              dependencyDrvs
+            <>
+            concatMap
+              (\entry ->
+                [ "mkdir -p \"$(dirname " <> shellQuote (relativePath entry) <> ")\""
+                , "cp -rT --no-preserve=mode " <> rendered (contents entry) <> " " <> shellQuote (relativePath entry)
+                ])
+              (workingDirectoryEntries options)
+            <>
+            [ "mkdir -p \"$(dirname " <> shellQuote relativeSource <> ")\""
+            , "cp " <> storePathToText storeDir source <> " " <> shellQuote relativeSource
+            , T.unwords $ [ghc <> "/bin/ghc", "-c", shellQuote relativeSource] <> (shellQuote <$> ghcFlags options)
+            , "mkdir -p \"$(dirname " <> objectOutput objectExtension <> ")\" \"$(dirname " <> interfaceOutput interfaceExtension <> ")\""
+            , "cp " <> built objectExtension <> " " <> objectOutput objectExtension
+            , "cp " <> built interfaceExtension <> " " <> interfaceOutput interfaceExtension
+            ]
+            <>
+            (if dynamicToo
+              then
+                [ "cp " <> built ("dyn_" <> objectExtension) <> " " <> objectOutput ("dyn_" <> objectExtension)
+                , "cp " <> built ("dyn_" <> interfaceExtension) <> " " <> interfaceOutput ("dyn_" <> interfaceExtension)
+                ]
+              else [])
+          ]
+      , env = Map.fromList
+          [ ("object", renderPlaceholder $ createPlaceholder object)
+          , ("interface", renderPlaceholder $ createPlaceholder interface)
+          , ("PATH", coreutils <> "/bin")
+          ]
+      }
+    log $ "compile " <> dottedName <> ": " <> storePathToText storeDir drvPath
+    pure drvPath
+
+-- | Write a derivation that collects the objects and interfaces of
+-- every module into one directory tree, laid out as in the
+-- 'outputDirectory' they were compiled in.
+writeModuleTreeDerivation
+  :: forall m
+  .  MonadFail m
+  => StoreDir
+  -> StoreOperations m
+  -> CompileOptions
+  -> StorePathName
+  -> DrvMemo
+  -> m StorePath
+writeModuleTreeDerivation storeDir ops options treeName memo = do
+    let moduleDrvs = Map.elems memo
+    let rendered = pathOrPlaceholderFromSingleDerivedPath storeDir
+    let bash = rendered (bashPath options)
+    let coreutils = rendered (coreutilsPath options)
+    let builtOutput outputName moduleDrv =
+          SingleDerivedPath_Built (SingleDerivedPath_Opaque moduleDrv) outputName
+
+    Right drvPath <- insertDerivation ops $ Derivation
+      { name = treeName
+      , outputs = outputsFromList [out]
+      , inputs = foldMap
+          derivationInputsFromSingleDerivedPath
+          $ bashPath options
+          : coreutilsPath options
+          : concatMap (\moduleDrv -> [builtOutput object moduleDrv, builtOutput interface moduleDrv]) moduleDrvs
+      , platform = buildPlatform options
+      , builder = bash <> "/bin/bash"
+      , args = V.fromList
+          [ "-c"
+          , T.intercalate ";" $
+            [ "set -eu"
+            , "mkdir -p $out"
+            ]
+            <>
+            concatMap
+              (\moduleDrv ->
+                [ "cp -r --no-preserve=mode " <> rendered (builtOutput object moduleDrv) <> "/. $out/"
+                , "cp -r --no-preserve=mode " <> rendered (builtOutput interface moduleDrv) <> "/. $out/"
+                ])
+              moduleDrvs
+          ]
+      , env = Map.fromList
+          [ ("out", renderPlaceholder $ createPlaceholder out)
+          , ("PATH", coreutils <> "/bin")
+          ]
+      }
+    pure drvPath
+
+-- | Haskell module names can contain characters that store path names
+-- cannot, like apostrophes.
+storeNameify :: Text -> Text
+storeNameify = T.map $ \c ->
+  if isAlphaNum c || c `elem` ("+-._?=" :: String) then c else '-'
+
+-- | A word of a @bash -c@ script. A @ghc@ flag can contain spaces and
+-- parentheses, as a @-package-id@ argument with a module renaming does.
+--
+-- Example:
+--
+--   shellQuote "package-0.1-WMu8HV1Y (Package.A, Package.B.C)"
+--   => 'package-0.1-WMu8HV1Y (Package.A, Package.B.C)'
+--   shellQuote "Foo'Bar"
+--   => 'Foo'\''Bar'
+shellQuote :: Text -> Text
+shellQuote word = "'" <> T.replace "'" "'\\''" word <> "'"

@@ -69,6 +69,7 @@ library
   hs-source-dirs: src
 
   exposed-modules:
+    Sandstone.CompileModules
     Sandstone.Error
     Sandstone.GhcMakefile.Graph
     Sandstone.GhcMakefile.Parse
@@ -85,7 +86,9 @@ library
     hnix-store-json,
     hnix-store-nar,
     hnix-store-remote,
+    monoidal-containers,
     mtl,
+    these,
     network,
     text,
     transformers,
