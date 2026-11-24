@@ -246,26 +246,11 @@ writeModuleDerivation log storeDir ops options sourceRoot sourcePath externals m
             , "mkdir -p " <> shellQuote (outputDirectory options)
             ]
             <>
-            fmap
-              (\dependencyDrv -> T.unwords
-                [ lndir <> "/bin/lndir"
-                , "-silent"
-                , rendered (abiOf dependencyDrv)
-                , shellQuote (outputDirectory options)
-                ])
-              dependencyDrvs
-            <>
-            concatMap
-              (\external ->
-                [ "mkdir -p " <> shellQuote (interfaceDirectory external)
-                , T.unwords
-                    [ lndir <> "/bin/lndir"
-                    , "-silent"
-                    , rendered (abiOf (compileDerivation external))
-                    , shellQuote (interfaceDirectory external)
-                    ]
-                ])
-              externals
+            -- Each interface is a pair of arguments, its directory and
+            -- the abi output to link into it, so the script does not grow
+            -- with the number of interfaces.
+            [ "while [ $# -gt 0 ]; do mkdir -p \"$1\"; " <> lndir <> "/bin/lndir -silent \"$2\" \"$1\"; shift 2; done"
+            ]
             <>
             concatMap
               (\entry ->
@@ -290,7 +275,18 @@ writeModuleDerivation log storeDir ops options sourceRoot sourcePath externals m
                 , normalize "dynamic" ("dyn_" <> interfaceExtension)
                 ]
               else [])
+          , "compile"
           ]
+          <> V.fromList
+            ( concat
+                [ [outputDirectory options, rendered (abiOf dependencyDrv)]
+                | dependencyDrv <- dependencyDrvs
+                ]
+                <> concat
+                  [ [interfaceDirectory external, rendered (abiOf (compileDerivation external))]
+                  | external <- externals
+                  ]
+            )
       , env = Map.fromList
           [ ("object", renderPlaceholder $ createPlaceholder object)
           , ("interface", renderPlaceholder $ createPlaceholder interface)
@@ -352,11 +348,16 @@ writeModuleTreeDerivation storeDir ops options treeName memo = do
       }
     pure drvPath
 
--- | Haskell module names can contain characters that store path names
--- cannot, like apostrophes.
+-- | A store path name for a module or file name. Such a name can have
+-- characters that a store path name cannot, like an apostrophe, and it
+-- can start with a dot.
 storeNameify :: Text -> Text
-storeNameify = T.map $ \c ->
-  if isAlphaNum c || c `elem` ("+-._?=" :: String) then c else '-'
+storeNameify text = case T.uncons replaced of
+  Just ('.', rest) -> T.cons '_' rest
+  Just _ -> replaced
+  Nothing -> "_"
+  where
+    replaced = T.map (\c -> if isAlphaNum c || c `elem` ("+-._?=" :: String) then c else '-') text
 
 -- | A word of a @bash -c@ script. A @ghc@ flag can contain spaces and
 -- parentheses, as a @-package-id@ argument with a module renaming does.

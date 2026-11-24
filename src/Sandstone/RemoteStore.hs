@@ -26,6 +26,7 @@ import Control.Monad.Except (MonadError, throwError)
 import Control.Monad.IO.Class (MonadIO)
 import Data.Char (isAsciiLower, isAsciiUpper, isDigit)
 import Data.Default
+import Data.Dependent.Sum (DSum (..))
 import Data.Foldable (toList)
 import Data.HashSet (HashSet)
 import Data.HashSet qualified as HashSet
@@ -165,7 +166,14 @@ withMentionedInputs sd drv = drv
     storePrefix = T.decodeUtf8 (unStoreDir sd) <> "/"
     isBaseNameCharacter character =
       isAsciiLower character || isAsciiUpper character || isDigit character || character `elem` ("+-._?=" :: String)
-    texts = builder drv : toList (args drv) <> Map.elems (env drv)
+    -- A fixed-output derivation names its own output in the variable
+    -- of that output, which is not an input.
+    ownOutputs = case outputs drv of
+      _ :=> byName -> Set.map outputNameToText (Map.keysSet byName)
+    texts =
+      builder drv
+        : toList (args drv)
+        <> [value | (variable, value) <- Map.toList (env drv), variable `Set.notMember` ownOutputs]
     mentioned =
       [ path
       | text <- texts
