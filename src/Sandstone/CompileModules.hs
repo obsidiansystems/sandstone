@@ -11,6 +11,7 @@ module Sandstone.CompileModules
   ( CompileOptions (..)
   , WorkingDirectoryEntry (..)
   , ExternalInterface (..)
+  , ModuleInputs (..)
   , writeInterfaceNormalizerDerivation
   , writeModuleDerivations
   , writeModuleTreeDerivation
@@ -54,6 +55,21 @@ import Sandstone.WriteDerivation
 data WorkingDirectoryEntry = WorkingDirectoryEntry
   { relativePath :: Text
   , contents :: SingleDerivedPath
+  , contentsSubpath :: Text
+  -- ^ The file or directory to copy, relative to 'contents'. Empty for
+  -- all of it.
+  } deriving (Eq, Ord, Show)
+
+-- | What compiling one module needs next to the 'CompileOptions' of
+-- its graph.
+data ModuleInputs = ModuleInputs
+  { externalInterfaces :: [ExternalInterface]
+  -- ^ The interfaces from outside the graph that @ghc@ reads.
+  , moduleEntries :: [WorkingDirectoryEntry]
+  , runsImportedCode :: Bool
+  -- ^ Whether compiling the module runs code of the modules that it
+  -- imports, as a Template Haskell splice does. It then gets their
+  -- objects too.
   } deriving (Eq, Ord, Show)
 
 -- | The interface of a module that another call of
@@ -154,13 +170,11 @@ writeModuleDerivations
   -> (Module -> FilePath)
   -- ^ The source file of a module. The compile derivation puts it at
   -- the same relative path in its working directory.
-  -> (Module -> [ExternalInterface])
-  -- ^ The interfaces from outside the graph that compiling a module
-  -- reads.
+  -> (Module -> ModuleInputs)
   -> Graph
   -> (Vertex -> (Module, b, [Module]))
   -> m DrvMemo
-writeModuleDerivations log storeDir ops options sourceRoot sourcePath externalInterfaces graph lookupVertex = do
+writeModuleDerivations log storeDir ops options sourceRoot sourcePath moduleInputs graph lookupVertex = do
   let moduleOf = (\(a, _, _) -> a) . lookupVertex
   -- GHC demand-loads interfaces beyond the direct imports whenever a
   -- dependency's signatures or unfoldings mention deeper modules, so
@@ -169,7 +183,7 @@ writeModuleDerivations log storeDir ops options sourceRoot sourcePath externalIn
   flip execStateT Map.empty $ mapM_
     (\(module', dependencies) -> do
       memo <- get
-      drvPath <- lift $ writeModuleDerivation log storeDir ops options sourceRoot sourcePath (externalInterfaces module') memo module' dependencies
+      drvPath <- lift $ writeModuleDerivation log storeDir ops options sourceRoot sourcePath (moduleInputs module') memo module' dependencies
       modify $ Map.insert module' drvPath)
     todo
 
@@ -182,12 +196,17 @@ writeModuleDerivation
   -> CompileOptions
   -> FilePath
   -> (Module -> FilePath)
-  -> [ExternalInterface]
+  -> ModuleInputs
   -> DrvMemo
   -> Module
   -> [Module]
   -> m StorePath
-writeModuleDerivation log storeDir ops options sourceRoot sourcePath externals memo module' dependencies = do
+writeModuleDerivation log storeDir ops options sourceRoot sourcePath moduleInputs memo module' dependencies = do
+    let externals = externalInterfaces moduleInputs
+    let entries = workingDirectoryEntries options <> moduleEntries moduleInputs
+    let objectOf = flip SingleDerivedPath_Built object . SingleDerivedPath_Opaque
+    let dependencyObjects = if runsImportedCode moduleInputs then objectOf <$> dependencyDrvs' else []
+          where dependencyDrvs' = [drv | Just drv <- flip Map.lookup memo <$> dependencies]
     let dottedName = T.intercalate "." (NEL.toList $ moduleName module')
 
     Right source <- insertFileFromPath ops
@@ -232,7 +251,8 @@ writeModuleDerivation log storeDir ops options sourceRoot sourcePath externals m
           : coreutilsPath options
           : lndirPath options
           : flagInputs options
-          <> (contents <$> workingDirectoryEntries options)
+          <> (contents <$> entries)
+          <> dependencyObjects
           <> (abiOf <$> dependencyDrvs)
           <> (abiOf . compileDerivation <$> externals)
       , platform = buildPlatform options
@@ -255,9 +275,13 @@ writeModuleDerivation log storeDir ops options sourceRoot sourcePath externals m
             concatMap
               (\entry ->
                 [ "mkdir -p \"$(dirname " <> shellQuote (relativePath entry) <> ")\""
-                , "cp -rT --no-preserve=mode " <> rendered (contents entry) <> " " <> shellQuote (relativePath entry)
+                , "cp -rT --no-preserve=mode "
+                    <> rendered (contents entry)
+                    <> (if T.null (contentsSubpath entry) then "" else "/" <> shellQuote (contentsSubpath entry))
+                    <> " "
+                    <> shellQuote (relativePath entry)
                 ])
-              (workingDirectoryEntries options)
+              entries
             <>
             [ "mkdir -p \"$(dirname " <> shellQuote relativeSource <> ")\""
             , "cp " <> storePathToText storeDir source <> " " <> shellQuote relativeSource
@@ -282,6 +306,7 @@ writeModuleDerivation log storeDir ops options sourceRoot sourcePath externals m
                 [ [outputDirectory options, rendered (abiOf dependencyDrv)]
                 | dependencyDrv <- dependencyDrvs
                 ]
+                <> concat [[outputDirectory options, rendered dependencyObject] | dependencyObject <- dependencyObjects]
                 <> concat
                   [ [interfaceDirectory external, rendered (abiOf (compileDerivation external))]
                   | external <- externals
