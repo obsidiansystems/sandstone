@@ -218,7 +218,11 @@ derivationATerm sd drv = pure $ withVersion $ TL.toStrict $ TLB.toLazyText $
     (\_ -> ATerm.buildFreeformDerivationOutput sd)
     (withoutName drv{ outputs = fromSpecificOutputs sd (name drv) (outputs drv) })
   where
-    drvInputs = Map.toList $ getMonoidalMap $ unDerivedPathMap $ drvs $ inputs drv
+    -- Nix rejects inputs that are not in the order of their store
+    -- paths as text, which is not the order of 'StorePath' in every
+    -- version of hnix-store.
+    inStorePathOrder = List.sortOn (storePathToText sd)
+    drvInputs = List.sortOn (storePathToText sd . fst) $ Map.toList $ getMonoidalMap $ unDerivedPathMap $ drvs $ inputs drv
 
     isDynamic (ChildNode node) = case node of
       This _ -> False
@@ -232,7 +236,7 @@ derivationATerm sd drv = pure $ withVersion $ TL.toStrict $ TLB.toLazyText $
     inputsBuilder _ =
       listOf (\(drvPath, node) -> "(" <> quoted (storePathToText sd drvPath) <> "," <> nodeBuilder node <> ")") drvInputs
         <> ","
-        <> listOf (quoted . storePathToText sd) (Set.toList $ srcs $ inputs drv)
+        <> listOf (quoted . storePathToText sd) (inStorePathOrder $ Set.toList $ srcs $ inputs drv)
 
     nodeBuilder (ChildNode node) =
       let (outputNames, children) = fromThese mempty mempty node

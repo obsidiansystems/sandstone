@@ -45,25 +45,22 @@ The pipeline, from a source tree to a linked binary:
 
 ## Requirements
 
-Sandstone needs a build of Nix with the `ca-derivations` and `dynamic-derivations` experimental features enabled, plus the `builder-rpc-v0` system feature. The repository pins a suitable Nix ([`dep/nix`](./dep/nix)) and the `hnix-store` fork it builds against ([`dep/hnix-store`](./dep/hnix-store)), so you do not have to assemble them yourself.
+Sandstone needs Nix 2.36 or later, with the `ca-derivations` and `dynamic-derivations` experimental features enabled and the `builder-rpc-v0` system feature. The repository pins the `hnix-store` it builds against ([`dep/hnix-store`](./dep/hnix-store)).
 
 ## Trying it out
 
-Build the pinned Nix, then compile the bundled example project module-by-module:
+Compile the bundled example project module-by-module:
 
 ```bash
-# 1. Build the pinned Nix that supports dynamic derivations.
-nix-build -A nix
-
-# 2. Compile and link example/ through Sandstone, into an alternate store at /tmp/sand.
-out=$(./result/bin/nix build -f . dyn-drvs-test-res \
+# 1. Compile and link example/ through Sandstone, into an alternate store at /tmp/sand.
+out=$(nix build -f . dyn-drvs-test-res \
   --store /tmp/sand \
   --substituters https://cache.nixos.org \
   --extra-experimental-features 'ca-derivations dynamic-derivations' \
   --extra-system-features builder-rpc-v0 \
   -L -v --print-out-paths)
 
-# 3. The build used the /tmp/sand store, so prefix it to run the resulting binary.
+# 2. The build used the /tmp/sand store, so prefix it to run the resulting binary.
 /tmp/sand"$out"
 ```
 
@@ -74,7 +71,7 @@ out=$(./result/bin/nix build -f . dyn-drvs-test-res \
 - [`src/Sandstone/`](./src/Sandstone): the library. Makefile parsing and the module graph (`GhcMakefile`), derivation generation (`WriteDerivation`), the daemon protocol backend (`RemoteStore`), and accumulating errors (`Error`).
 - [`src-bin/`](./src-bin): two demos. `demo-ca` drives a build from the outside against a local store; `demo-dyn-drv` runs inside a Nix build and is the body of the dynamic derivation.
 - [`example/`](./example): a small Haskell project used as a build fixture (nested modules and an `hs-boot` cycle included).
-- [`dep/`](./dep): pinned dependencies as [nix-thunk](https://github.com/obsidiansystems/nix-thunk) thunks (`nixpkgs`, `nix`, and the `hnix-store` fork).
+- [`dep/`](./dep): pinned dependencies as [nix-thunk](https://github.com/obsidiansystems/nix-thunk) thunks (`nixpkgs` and `hnix-store`).
 - [`default.nix`](./default.nix) / [`release.nix`](./release.nix): Nix entry points and the `dyn-drvs-test` wiring.
 
 ## About Obsidian Systems

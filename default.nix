@@ -10,14 +10,7 @@
 rec {
   inherit (pkgs) lib;
 
-  pkgs = pkgsFunc (
-    {
-      overlays = [
-        (import ./dep/nix).overlays.default
-      ];
-    }
-    // nixpkgsArgs
-  );
+  pkgs = pkgsFunc nixpkgsArgs;
 
   haskellPackages = pkgs.haskellPackages.override {
     overrides = lib.composeExtensions
@@ -33,6 +26,7 @@ rec {
               ./sandstone.cabal
               ./src
               ./src-bin
+              ./data
             ];
           })
           {};
@@ -67,8 +61,4 @@ rec {
   };
 
   dyn-drvs-test-res = builtins.outputOf dyn-drvs-test.outPath "out";
-
-  # Until a version of Nix is shipped with dynamic derivations working,
-  # we'll take a version from master.
-  nix = pkgs.nix;
 }
