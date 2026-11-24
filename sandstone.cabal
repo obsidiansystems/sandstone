@@ -11,6 +11,7 @@ maintainer:         maintainer@obsidian.system
 category:           Development
 build-type:         Simple
 extra-doc-files:    CHANGELOG.md
+data-files:         data/NormalizeInterface.hs
 -- extra-source-files:
 
 common common
@@ -75,6 +76,12 @@ library
     Sandstone.GhcMakefile.Parse
     Sandstone.RemoteStore
     Sandstone.WriteDerivation
+
+  other-modules:
+    Paths_sandstone
+
+  autogen-modules:
+    Paths_sandstone
 
   build-depends:
     base,
