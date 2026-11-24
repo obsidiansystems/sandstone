@@ -10,6 +10,7 @@
 module Sandstone.CompileModules
   ( CompileOptions (..)
   , WorkingDirectoryEntry (..)
+  , ExternalInterface (..)
   , writeInterfaceNormalizerDerivation
   , writeModuleDerivations
   , writeModuleTreeDerivation
@@ -55,6 +56,16 @@ data WorkingDirectoryEntry = WorkingDirectoryEntry
   , contents :: SingleDerivedPath
   } deriving (Eq, Ord, Show)
 
+-- | The interface of a module that another call of
+-- 'writeModuleDerivations' compiled, such as a module of another
+-- package.
+data ExternalInterface = ExternalInterface
+  { interfaceDirectory :: Text
+  -- ^ Where @ghc@ looks for the interface, relative to the working
+  -- directory: an import directory of the module's package.
+  , compileDerivation :: StorePath
+  } deriving (Eq, Ord, Show)
+
 data CompileOptions = CompileOptions
   { ghcPath :: SingleDerivedPath
   , bashPath :: SingleDerivedPath
@@ -64,6 +75,9 @@ data CompileOptions = CompileOptions
   -- | The flags of every @ghc -c@ call, without source files or
   -- module names.
   , ghcFlags :: [Text]
+  -- | The directory that @ghc@ runs in, relative to the build
+  -- directory. Flags with absolute paths name files in it.
+  , workingDirectory :: Text
   -- | Where the flags make @ghc@ write objects and interfaces,
   -- relative to the working directory, such as @dist/build@.
   , outputDirectory :: Text
@@ -140,10 +154,13 @@ writeModuleDerivations
   -> (Module -> FilePath)
   -- ^ The source file of a module. The compile derivation puts it at
   -- the same relative path in its working directory.
+  -> (Module -> [ExternalInterface])
+  -- ^ The interfaces from outside the graph that compiling a module
+  -- reads.
   -> Graph
   -> (Vertex -> (Module, b, [Module]))
   -> m DrvMemo
-writeModuleDerivations log storeDir ops options sourceRoot sourcePath graph lookupVertex = do
+writeModuleDerivations log storeDir ops options sourceRoot sourcePath externalInterfaces graph lookupVertex = do
   let moduleOf = (\(a, _, _) -> a) . lookupVertex
   -- GHC demand-loads interfaces beyond the direct imports whenever a
   -- dependency's signatures or unfoldings mention deeper modules, so
@@ -152,7 +169,7 @@ writeModuleDerivations log storeDir ops options sourceRoot sourcePath graph look
   flip execStateT Map.empty $ mapM_
     (\(module', dependencies) -> do
       memo <- get
-      drvPath <- lift $ writeModuleDerivation log storeDir ops options sourceRoot sourcePath memo module' dependencies
+      drvPath <- lift $ writeModuleDerivation log storeDir ops options sourceRoot sourcePath (externalInterfaces module') memo module' dependencies
       modify $ Map.insert module' drvPath)
     todo
 
@@ -165,11 +182,12 @@ writeModuleDerivation
   -> CompileOptions
   -> FilePath
   -> (Module -> FilePath)
+  -> [ExternalInterface]
   -> DrvMemo
   -> Module
   -> [Module]
   -> m StorePath
-writeModuleDerivation log storeDir ops options sourceRoot sourcePath memo module' dependencies = do
+writeModuleDerivation log storeDir ops options sourceRoot sourcePath externals memo module' dependencies = do
     let dottedName = T.intercalate "." (NEL.toList $ moduleName module')
 
     Right source <- insertFileFromPath ops
@@ -185,6 +203,7 @@ writeModuleDerivation log storeDir ops options sourceRoot sourcePath memo module
     let lndir = rendered (lndirPath options)
     let normalizer = rendered (interfaceNormalizer options)
 
+    let abiOf = flip SingleDerivedPath_Built abi . SingleDerivedPath_Opaque
     let relativeSource = T.pack (sourcePath module')
     let built ext = outputDirectory options <> "/" <> T.pack (pathNoExt module') <> "." <> ext
     let objectOutput ext = "$object/" <> T.pack (pathNoExt module') <> "." <> ext
@@ -214,13 +233,16 @@ writeModuleDerivation log storeDir ops options sourceRoot sourcePath memo module
           : lndirPath options
           : flagInputs options
           <> (contents <$> workingDirectoryEntries options)
-          <> (flip SingleDerivedPath_Built abi . SingleDerivedPath_Opaque <$> dependencyDrvs)
+          <> (abiOf <$> dependencyDrvs)
+          <> (abiOf . compileDerivation <$> externals)
       , platform = buildPlatform options
       , builder = bash <> "/bin/bash"
       , args = V.fromList
           [ "-c"
           , T.intercalate ";" $
             [ "set -eu"
+            , "mkdir -p " <> shellQuote (workingDirectory options)
+            , "cd " <> shellQuote (workingDirectory options)
             , "mkdir -p " <> shellQuote (outputDirectory options)
             ]
             <>
@@ -228,10 +250,22 @@ writeModuleDerivation log storeDir ops options sourceRoot sourcePath memo module
               (\dependencyDrv -> T.unwords
                 [ lndir <> "/bin/lndir"
                 , "-silent"
-                , rendered $ SingleDerivedPath_Built (SingleDerivedPath_Opaque dependencyDrv) abi
+                , rendered (abiOf dependencyDrv)
                 , shellQuote (outputDirectory options)
                 ])
               dependencyDrvs
+            <>
+            concatMap
+              (\external ->
+                [ "mkdir -p " <> shellQuote (interfaceDirectory external)
+                , T.unwords
+                    [ lndir <> "/bin/lndir"
+                    , "-silent"
+                    , rendered (abiOf (compileDerivation external))
+                    , shellQuote (interfaceDirectory external)
+                    ]
+                ])
+              externals
             <>
             concatMap
               (\entry ->
