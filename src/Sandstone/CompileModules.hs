@@ -99,6 +99,9 @@ data CompileOptions = CompileOptions
   , outputDirectory :: Text
   -- | Store objects that the flags name, such as package databases.
   , flagInputs :: [SingleDerivedPath]
+  -- | Store objects with a @bin@ directory of programs that @ghc@
+  -- runs, such as a preprocessor that a module names with @-pgmF@.
+  , toolPaths :: [SingleDerivedPath]
   , workingDirectoryEntries :: [WorkingDirectoryEntry]
   -- | The output of 'writeInterfaceNormalizerDerivation' for 'ghcPath'.
   , interfaceNormalizer :: SingleDerivedPath
@@ -251,6 +254,7 @@ writeModuleDerivation log storeDir ops options sourceRoot sourcePath moduleInput
           : coreutilsPath options
           : lndirPath options
           : flagInputs options
+          <> toolPaths options
           <> (contents <$> entries)
           <> dependencyObjects
           <> (abiOf <$> dependencyDrvs)
@@ -316,7 +320,7 @@ writeModuleDerivation log storeDir ops options sourceRoot sourcePath moduleInput
           [ ("object", renderPlaceholder $ createPlaceholder object)
           , ("interface", renderPlaceholder $ createPlaceholder interface)
           , ("abi", renderPlaceholder $ createPlaceholder abi)
-          , ("PATH", coreutils <> "/bin")
+          , ("PATH", T.intercalate ":" (map (<> "/bin") (coreutils : map rendered (toolPaths options))))
           ]
       }
     log $ "compile " <> dottedName <> ": " <> storePathToText storeDir drvPath
