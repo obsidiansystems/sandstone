@@ -12,17 +12,14 @@ module Sandstone.CompileModules
   , WorkingDirectoryEntry (..)
   , ExternalInterface (..)
   , ModuleInputs (..)
-  , writeInterfaceNormalizerDerivation
   , writeModuleDerivations
   , writeModuleTreeDerivation
-  , abi
   , storeNameify
   , shellQuote
   ) where
 
 import Prelude hiding (log)
 
-import Control.Monad.IO.Class (MonadIO, liftIO)
 import Control.Monad.Trans.State
 import Control.Monad.Trans.Class
 import Data.Char (isAlphaNum)
@@ -36,11 +33,9 @@ import Data.Vector qualified as V
 import System.Nix.DerivedPath
 import System.Nix.Derivation
 import System.Nix.JSON ()
-import System.Nix.OutputName
 import System.Nix.Placeholder
 import System.Nix.StorePath
 
-import Paths_sandstone (getDataFileName)
 import Sandstone.GhcMakefile.Graph
 import Sandstone.WriteDerivation
   ( StoreOperations(..)
@@ -103,62 +98,7 @@ data CompileOptions = CompileOptions
   -- runs, such as a preprocessor that a module names with @-pgmF@.
   , toolPaths :: [SingleDerivedPath]
   , workingDirectoryEntries :: [WorkingDirectoryEntry]
-  -- | The output of 'writeInterfaceNormalizerDerivation' for 'ghcPath'.
-  , interfaceNormalizer :: SingleDerivedPath
   } deriving (Eq, Ord, Show)
-
--- | The interface without its source and interface hashes, so importing
--- modules aren't recompiled after an edit that doesn't change the
--- compiled module.
-abi :: OutputName
-abi = OutputName $ bad "abi"
-
--- | Write the derivation that compiles the program which rewrites an
--- interface for the 'abi' output, with the given @ghc@.
-writeInterfaceNormalizerDerivation
-  :: (MonadFail m, MonadIO m)
-  => StoreDir
-  -> StoreOperations m
-  -> SingleDerivedPath
-  -- ^ @ghc@
-  -> SingleDerivedPath
-  -- ^ @bash@
-  -> SingleDerivedPath
-  -- ^ @coreutils@
-  -> Text
-  -- ^ The platform to build on.
-  -> m StorePath
-writeInterfaceNormalizerDerivation storeDir ops ghc bash coreutils platform = do
-  sourceFile <- liftIO $ getDataFileName "data/NormalizeInterface.hs"
-  Right source <- insertFileFromPath ops sourceFile "NormalizeInterface.hs"
-  let rendered = pathOrPlaceholderFromSingleDerivedPath storeDir
-  Right drvPath <- insertDerivation ops $ Derivation
-    { name = bad "normalize-interface"
-    , outputs = outputsFromList [out]
-    , inputs = foldMap derivationInputsFromSingleDerivedPath
-        [SingleDerivedPath_Opaque source, ghc, bash, coreutils]
-    , platform = platform
-    , builder = rendered bash <> "/bin/bash"
-    , args = V.fromList
-        [ "-c"
-        , T.intercalate ";"
-          [ "set -eu"
-          , "mkdir -p $out/bin"
-          , T.unwords
-              [ rendered ghc <> "/bin/ghc"
-              , "-package ghc -dynamic"
-              , "-outputdir \"$NIX_BUILD_TOP/objects\""
-              , "-o $out/bin/normalize-interface"
-              , storePathToText storeDir source
-              ]
-          ]
-        ]
-    , env = Map.fromList
-        [ ("out", renderPlaceholder $ createPlaceholder out)
-        , ("PATH", rendered coreutils <> "/bin")
-        ]
-    }
-  pure drvPath
 
 -- | Write the compile derivation of every module in the graph, and
 -- return each module's derivation.
@@ -223,32 +163,22 @@ writeModuleDerivation log storeDir ops options sourceRoot sourcePath moduleInput
     let bash = rendered (bashPath options)
     let coreutils = rendered (coreutilsPath options)
     let lndir = rendered (lndirPath options)
-    let normalizer = rendered (interfaceNormalizer options)
 
-    let abiOf = flip SingleDerivedPath_Built abi . SingleDerivedPath_Opaque
+    let interfaceOf = flip SingleDerivedPath_Built interface . SingleDerivedPath_Opaque
     let relativeSource = T.pack (sourcePath module')
     let built ext = outputDirectory options <> "/" <> T.pack (pathNoExt module') <> "." <> ext
     let objectOutput ext = "$object/" <> T.pack (pathNoExt module') <> "." <> ext
     let interfaceOutput ext = "$interface/" <> T.pack (pathNoExt module') <> "." <> ext
-    let abiOutput ext = "$abi/" <> T.pack (pathNoExt module') <> "." <> ext
-    let normalize way ext = T.unwords
-          [ normalizer <> "/bin/normalize-interface"
-          , "\"$(" <> ghc <> "/bin/ghc --print-libdir)\""
-          , way
-          , built ext
-          , abiOutput ext
-          ]
     let objectExtension = objectExt module'
     let interfaceExtension = interfaceExt module'
     let dynamicToo = "-dynamic-too" `elem` ghcFlags options
 
     Right drvPath <- insertDerivation ops $ Derivation
       { name = bad $ storeNameify $ "compile-" <> dottedName
-      , outputs = outputsFromList [object, interface, abi]
+      , outputs = outputsFromList [object, interface]
       , inputs = foldMap
           derivationInputsFromSingleDerivedPath
           $ SingleDerivedPath_Opaque source
-          : interfaceNormalizer options
           : ghcPath options
           : bashPath options
           : coreutilsPath options
@@ -257,8 +187,8 @@ writeModuleDerivation log storeDir ops options sourceRoot sourcePath moduleInput
           <> toolPaths options
           <> (contents <$> entries)
           <> dependencyObjects
-          <> (abiOf <$> dependencyDrvs)
-          <> (abiOf . compileDerivation <$> externals)
+          <> (interfaceOf <$> dependencyDrvs)
+          <> (interfaceOf . compileDerivation <$> externals)
       , platform = buildPlatform options
       , builder = bash <> "/bin/bash"
       , args = V.fromList
@@ -271,7 +201,7 @@ writeModuleDerivation log storeDir ops options sourceRoot sourcePath moduleInput
             ]
             <>
             -- Each interface is a pair of arguments, its directory and
-            -- the abi output to link into it, so the script does not grow
+            -- the interface output to link into it, so the script does not grow
             -- with the number of interfaces.
             [ "while [ $# -gt 0 ]; do mkdir -p \"$1\"; " <> lndir <> "/bin/lndir -silent \"$2\" \"$1\"; shift 2; done"
             ]
@@ -290,36 +220,33 @@ writeModuleDerivation log storeDir ops options sourceRoot sourcePath moduleInput
             [ "mkdir -p \"$(dirname " <> shellQuote relativeSource <> ")\""
             , "cp " <> storePathToText storeDir source <> " " <> shellQuote relativeSource
             , T.unwords $ [ghc <> "/bin/ghc", "-c", shellQuote relativeSource] <> (shellQuote <$> ghcFlags options)
-            , "mkdir -p \"$(dirname " <> objectOutput objectExtension <> ")\" \"$(dirname " <> interfaceOutput interfaceExtension <> ")\" \"$(dirname " <> abiOutput interfaceExtension <> ")\""
+            , "mkdir -p \"$(dirname " <> objectOutput objectExtension <> ")\" \"$(dirname " <> interfaceOutput interfaceExtension <> ")\""
             , "cp " <> built objectExtension <> " " <> objectOutput objectExtension
             , "cp " <> built interfaceExtension <> " " <> interfaceOutput interfaceExtension
-            , normalize "static" interfaceExtension
             ]
             <>
             (if dynamicToo
               then
                 [ "cp " <> built ("dyn_" <> objectExtension) <> " " <> objectOutput ("dyn_" <> objectExtension)
                 , "cp " <> built ("dyn_" <> interfaceExtension) <> " " <> interfaceOutput ("dyn_" <> interfaceExtension)
-                , normalize "dynamic" ("dyn_" <> interfaceExtension)
                 ]
               else [])
           , "compile"
           ]
           <> V.fromList
             ( concat
-                [ [outputDirectory options, rendered (abiOf dependencyDrv)]
+                [ [outputDirectory options, rendered (interfaceOf dependencyDrv)]
                 | dependencyDrv <- dependencyDrvs
                 ]
                 <> concat [[outputDirectory options, rendered dependencyObject] | dependencyObject <- dependencyObjects]
                 <> concat
-                  [ [interfaceDirectory external, rendered (abiOf (compileDerivation external))]
+                  [ [interfaceDirectory external, rendered (interfaceOf (compileDerivation external))]
                   | external <- externals
                   ]
             )
       , env = Map.fromList
           [ ("object", renderPlaceholder $ createPlaceholder object)
           , ("interface", renderPlaceholder $ createPlaceholder interface)
-          , ("abi", renderPlaceholder $ createPlaceholder abi)
           , ("PATH", T.intercalate ":" (map (<> "/bin") (coreutils : map rendered (toolPaths options))))
           ]
       }

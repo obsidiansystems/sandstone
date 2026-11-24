@@ -26,7 +26,6 @@ rec {
               ./sandstone.cabal
               ./src
               ./src-bin
-              ./data
             ];
           })
           {};
