@@ -24,7 +24,9 @@ module Sandstone.RemoteStore
 import Control.Exception (bracket)
 import Control.Monad.Except (MonadError, throwError)
 import Control.Monad.IO.Class (MonadIO)
+import Data.Char (isAsciiLower, isAsciiUpper, isDigit)
 import Data.Default
+import Data.Foldable (toList)
 import Data.HashSet (HashSet)
 import Data.HashSet qualified as HashSet
 import Data.List qualified as List
@@ -109,7 +111,7 @@ runRpcWith beforeGreeting socketPath (BuilderRpcM action) =
 
 remoteStoreOps :: StoreOperations BuilderRpcM
 remoteStoreOps = StoreOperations
-  { insertDerivation = \drv ->
+  { insertDerivation = \derivationWithoutMentionedInputs -> let drv = withMentionedInputs storeDir derivationWithoutMentionedInputs in
       withValidName (unStorePathName (name drv) <> ".drv") $ \drvName -> do
         sd <- getStoreDir
         aterm <- derivationATerm sd drv
@@ -133,7 +135,7 @@ remoteStoreOps = StoreOperations
 -- ordinary daemon connections don't offer the scanning operation.
 declaredStoreOps :: StoreOperations BuilderRpcM
 declaredStoreOps = StoreOperations
-  { insertDerivation = \drv ->
+  { insertDerivation = \derivationWithoutMentionedInputs -> let drv = withMentionedInputs storeDir derivationWithoutMentionedInputs in
       withValidName (unStorePathName (name drv) <> ".drv") $ \drvName -> do
         sd <- getStoreDir
         aterm <- derivationATerm sd drv
@@ -151,6 +153,25 @@ declaredStoreOps = StoreOperations
           mempty
           RepairMode_DontRepair
   }
+
+-- | Declare every store path that the builder, args or env mention as
+-- an input. The daemon scans the text for references, but Nix computes
+-- the store path from the declared inputs, so an undeclared path makes
+-- Nix miss the outputs it built.
+withMentionedInputs :: StoreDir -> Derivation -> Derivation
+withMentionedInputs sd drv = drv
+  { inputs = inputs drv <> foldMap (derivationInputsFromSingleDerivedPath . SingleDerivedPath_Opaque) mentioned }
+  where
+    storePrefix = T.decodeUtf8 (unStoreDir sd) <> "/"
+    isBaseNameCharacter character =
+      isAsciiLower character || isAsciiUpper character || isDigit character || character `elem` ("+-._?=" :: String)
+    texts = builder drv : toList (args drv) <> Map.elems (env drv)
+    mentioned =
+      [ path
+      | text <- texts
+      , afterPrefix <- drop 1 (T.splitOn storePrefix text)
+      , Right path <- [parsePathFromText sd (storePrefix <> T.takeWhile isBaseNameCharacter afterPrefix)]
+      ]
 
 withValidName
   :: Applicative m
