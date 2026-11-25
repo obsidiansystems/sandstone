@@ -30,6 +30,7 @@ import Data.List.NonEmpty qualified as NEL
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Vector qualified as V
+import System.FilePath (takeExtension)
 import System.Nix.DerivedPath
 import System.Nix.Derivation
 import System.Nix.JSON ()
@@ -154,7 +155,7 @@ writeModuleDerivation log storeDir ops options sourceRoot sourcePath moduleInput
 
     Right source <- insertFileFromPath ops
       (sourceRoot <> "/" <> sourcePath module')
-      (storeNameify $ dottedName <> "." <> sourceExt module')
+      (storeNameify $ dottedName <> T.pack (takeExtension (sourcePath module')))
 
     Just dependencyDrvs <- pure $ traverse (flip Map.lookup memo) dependencies
 

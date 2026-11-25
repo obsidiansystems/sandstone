@@ -81,6 +81,7 @@ library
     containers,
     data-default,
     dependent-sum,
+    filepath,
     hnix-store-aterm,
     hnix-store-core,
     hnix-store-json,
