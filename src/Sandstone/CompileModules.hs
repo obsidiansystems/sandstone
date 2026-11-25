@@ -99,6 +99,10 @@ data CompileOptions = CompileOptions
   -- runs, such as a preprocessor that a module names with @-pgmF@.
   , toolPaths :: [SingleDerivedPath]
   , workingDirectoryEntries :: [WorkingDirectoryEntry]
+  -- | Whether Nix asks substituters for the outputs of the compile
+  -- and module tree derivations. Turn it off when no substituter has
+  -- them: Nix sends every substituter a request for every derivation.
+  , allowSubstitutes :: Bool
   } deriving (Eq, Ord, Show)
 
 -- | Write the compile derivation of every module in the graph, and
@@ -245,11 +249,12 @@ writeModuleDerivation log storeDir ops options sourceRoot sourcePath moduleInput
                   | external <- externals
                   ]
             )
-      , env = Map.fromList
+      , env = Map.fromList $
           [ ("object", renderPlaceholder $ createPlaceholder object)
           , ("interface", renderPlaceholder $ createPlaceholder interface)
           , ("PATH", T.intercalate ":" (map (<> "/bin") (coreutils : map rendered (toolPaths options))))
           ]
+          <> substitutesEnvironment options
       }
     log $ "compile " <> dottedName <> ": " <> storePathToText storeDir drvPath
     pure drvPath
@@ -298,12 +303,20 @@ writeModuleTreeDerivation storeDir ops options treeName memo = do
                 ])
               moduleDrvs
           ]
-      , env = Map.fromList
+      , env = Map.fromList $
           [ ("out", renderPlaceholder $ createPlaceholder out)
           , ("PATH", coreutils <> "/bin")
           ]
+          <> substitutesEnvironment options
       }
     pure drvPath
+
+-- | Nix's @derivation@ writes @allowSubstitutes = false@ as the empty
+-- string.
+substitutesEnvironment :: CompileOptions -> [(Text, Text)]
+substitutesEnvironment options
+  | allowSubstitutes options = []
+  | otherwise = [("allowSubstitutes", "")]
 
 -- | A store path name for a module or file name. Such a name can have
 -- characters that a store path name cannot, like an apostrophe, and it
