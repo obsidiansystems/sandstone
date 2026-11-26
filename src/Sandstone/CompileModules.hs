@@ -174,8 +174,15 @@ writeModuleDerivation log storeDir ops options sourceRoot sourcePath moduleInput
     let built ext = outputDirectory options <> "/" <> T.pack (pathNoExt module') <> "." <> ext
     let objectOutput ext = "$object/" <> T.pack (pathNoExt module') <> "." <> ext
     let interfaceOutput ext = "$interface/" <> T.pack (pathNoExt module') <> "." <> ext
-    let objectExtension = objectExt module'
-    let interfaceExtension = interfaceExt module'
+    -- ghc -M ignores the suffix flags, so the module graph names o and hi
+    -- files whatever the flags say.
+    let flagSuffix flag defaultSuffix =
+          (if hsBoot module' then (<> "-boot") else id) $
+            last (defaultSuffix : [suffix | (given, suffix) <- zip (ghcFlags options) (drop 1 (ghcFlags options)), given == flag])
+    let objectExtension = flagSuffix "-osuf" "o"
+    let interfaceExtension = flagSuffix "-hisuf" "hi"
+    let dynamicObjectExtension = flagSuffix "-dynosuf" "dyn_o"
+    let dynamicInterfaceExtension = flagSuffix "-dynhisuf" "dyn_hi"
     let dynamicToo = "-dynamic-too" `elem` ghcFlags options
 
     Right drvPath <- insertDerivation ops $ Derivation
@@ -232,8 +239,8 @@ writeModuleDerivation log storeDir ops options sourceRoot sourcePath moduleInput
             <>
             (if dynamicToo
               then
-                [ "cp " <> built ("dyn_" <> objectExtension) <> " " <> objectOutput ("dyn_" <> objectExtension)
-                , "cp " <> built ("dyn_" <> interfaceExtension) <> " " <> interfaceOutput ("dyn_" <> interfaceExtension)
+                [ "cp " <> built dynamicObjectExtension <> " " <> objectOutput dynamicObjectExtension
+                , "cp " <> built dynamicInterfaceExtension <> " " <> interfaceOutput dynamicInterfaceExtension
                 ]
               else [])
           , "compile"
