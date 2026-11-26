@@ -48,10 +48,16 @@ parseModuleLine line = do
     moduleName' <- NEL.nonEmpty $ T.splitOn "/" path'
     pure (moduleName', ext)
 
+-- | Continue with a successful result. The validation package dropped its
+-- bindValidation in version 1.2.
+andThenValidation :: Validation e a -> (a -> Validation e b) -> Validation e b
+andThenValidation (Failure errors) _ = Failure errors
+andThenValidation (Success value) continue = continue value
+
 -- | Finish parsing a line
 recordModule :: ((ModuleName, Text), (ModuleName, Text)) -> Validation ErrorForest (Module, Set Module)
 recordModule ((targetModuleName, eT), (depModuleName, eD)) =
-  ((,) <$> targetExt eT <*> depExt eD) `bindValidation` \(f, g) ->
+  ((,) <$> targetExt eT <*> depExt eD) `andThenValidation` \(f, g) ->
     let
       deps = case g of
         -- Mere source file dep, which we don't track as a dep since it is conditional
