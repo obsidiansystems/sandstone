@@ -89,7 +89,6 @@ library
     hnix-store-nar,
     hnix-store-remote,
     mtl,
-    network,
     text,
     transformers,
     unordered-containers,

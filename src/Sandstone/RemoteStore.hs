@@ -21,7 +21,6 @@ module Sandstone.RemoteStore
   , storeDir
   ) where
 
-import Control.Exception (bracket)
 import Control.Monad (filterM, unless)
 import Control.Monad.Except (MonadError, throwError)
 import Control.Monad.IO.Class (MonadIO)
@@ -41,7 +40,6 @@ import Data.Text (Text)
 import Data.Text.Encoding qualified as T
 import Data.Text.Lazy qualified as TL
 import Data.Text.Lazy.Builder qualified as TLB
-import Network.Socket qualified as S
 import System.Environment (getEnv)
 import System.Nix.Build (BuildMode(..))
 import System.Nix.ContentAddress
@@ -91,25 +89,14 @@ builderSocketPath = do
 -- handshake so that 'submitOutput' and 'addToStoreScanning' are
 -- negotiated.
 runBuilderRpc :: FilePath -> BuilderRpcM a -> IO (Either RemoteStoreError a)
-runBuilderRpc = runRpcWith $ setProtoVersion builderRpcV0
+runBuilderRpc socketPath (BuilderRpcM action) =
+  fst <$> runStoreConnectionWithVersion builderRpcV0 (StoreConnection_Socket (StoreSocketPath socketPath)) action
 
 -- | Connect to an ordinary daemon socket with the default protocol
 -- profile.
 runStoreRpc :: FilePath -> BuilderRpcM a -> IO (Either RemoteStoreError a)
-runStoreRpc = runRpcWith $ pure ()
-
-runRpcWith :: RemoteStoreT IO () -> FilePath -> BuilderRpcM a -> IO (Either RemoteStoreError a)
-runRpcWith beforeGreeting socketPath (BuilderRpcM action) =
-  bracket open S.close $ \sock ->
-    fmap fst $ runRemoteStoreT sock $ do
-      beforeGreeting
-      _ <- greetServer
-      action
-  where
-    open = do
-      sock <- S.socket S.AF_UNIX S.Stream S.defaultProtocol
-      S.connect sock $ S.SockAddrUnix socketPath
-      pure sock
+runStoreRpc socketPath (BuilderRpcM action) =
+  fst <$> runStoreConnection (StoreConnection_Socket (StoreSocketPath socketPath)) action
 
 remoteStoreOps :: StoreOperations BuilderRpcM
 remoteStoreOps = StoreOperations
