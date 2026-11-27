@@ -31,7 +31,6 @@ import Prelude hiding (log)
 
 import Control.Monad.Trans.State
 import Control.Monad.Trans.Class
-import Data.Char (isAlphaNum, isAscii)
 import Data.Graph
 import Data.Map (Map)
 import Data.Map qualified as Map
@@ -52,7 +51,6 @@ import Sandstone.WriteDerivation
   , DrvMemo
   , out, object, interface
   , outputsFromList
-  , bad
   )
 
 -- | A file or directory that every compile derivation copies into its
@@ -202,7 +200,7 @@ writeModuleDerivation log storeDir ops options sourceRoot sourcePath moduleInput
             <> [(interfaceDirectory external, rendered (interfaceOf (compileDerivation external))) | external <- externals]
 
     Right drvPath <- insertDerivation ops $ Derivation
-      { name = bad $ storeNameify $ "compile-" <> dottedName
+      { name = compileDerivationName dottedName
       , outputs = outputsFromList [object, interface]
       , inputs = foldMap
           derivationInputsFromSingleDerivedPath
@@ -338,7 +336,7 @@ writeSourceDerivation storeDir ops options sourceRoot sourcePath calls = do
       (storeNameify (T.pack (takeFileName sourcePath)))
 
     Right drvPath <- insertDerivation ops $ Derivation
-      { name = bad $ storeNameify $ "compile-" <> relativeSource
+      { name = compileDerivationName relativeSource
       , outputs = outputsFromList [object]
       , inputs = foldMap
           derivationInputsFromSingleDerivedPath
@@ -459,12 +457,12 @@ substitutesEnvironment options
 -- characters that a store path name cannot, like an apostrophe or a
 -- letter outside ASCII, and it can start with a dot.
 storeNameify :: Text -> Text
-storeNameify text = case T.uncons replaced of
-  Just ('.', rest) -> T.cons '_' rest
-  Just _ -> replaced
-  Nothing -> "_"
-  where
-    replaced = T.map (\c -> if isAscii c && isAlphaNum c || c `elem` ("+-._?=" :: String) then c else '-') text
+storeNameify = unStorePathName . sanitizeStorePathName storePathNameMaxLength
+
+-- | The name of a compile derivation, short enough for the path of its
+-- @interface@ output, which Nix names with @-interface@ appended.
+compileDerivationName :: Text -> StorePathName
+compileDerivationName = sanitizeStorePathName (storePathNameMaxLength - T.length "-interface") . ("compile-" <>)
 
 -- | A word of a @bash -c@ script. A @ghc@ flag can contain spaces and
 -- parentheses, as a @-package-id@ argument with a module renaming does.
