@@ -1,7 +1,8 @@
 {-# Language NamedFieldPuns #-}
 -- | Write one compile derivation per module for a set of modules that
 -- are compiled with the same @ghc@ flags, such as the modules of one
--- library or executable.
+-- library or executable, and one per non-Haskell source, such as a C
+-- file, that @ghc@ compiles.
 --
 -- Each derivation runs @ghc -c@ on one source file in a working
 -- directory that the caller describes with 'CompileOptions', so the
@@ -14,6 +15,9 @@ module Sandstone.CompileModules
   , ModuleInputs (..)
   , writeModuleDerivations
   , writeModuleTreeDerivation
+  , SourceCompileCall (..)
+  , writeSourceDerivation
+  , writeSourceObjectTreeDerivation
   , storeNameify
   , shellQuote
   ) where
@@ -30,7 +34,7 @@ import Data.List.NonEmpty qualified as NEL
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Vector qualified as V
-import System.FilePath (takeExtension)
+import System.FilePath (takeExtension, takeFileName)
 import System.Nix.DerivedPath
 import System.Nix.Derivation
 import System.Nix.JSON ()
@@ -218,16 +222,7 @@ writeModuleDerivation log storeDir ops options sourceRoot sourcePath moduleInput
             [ "while [ $# -gt 0 ]; do mkdir -p \"$1\"; " <> lndir <> "/bin/lndir -silent \"$2\" \"$1\"; shift 2; done"
             ]
             <>
-            concatMap
-              (\entry ->
-                [ "mkdir -p \"$(dirname " <> shellQuote (relativePath entry) <> ")\""
-                , "cp -rT --no-preserve=mode "
-                    <> rendered (contents entry)
-                    <> (if T.null (contentsSubpath entry) then "" else "/" <> shellQuote (contentsSubpath entry))
-                    <> " "
-                    <> shellQuote (relativePath entry)
-                ])
-              entries
+            concatMap (copyEntryCommands storeDir) entries
             <>
             [ "mkdir -p \"$(dirname " <> shellQuote relativeSource <> ")\""
             , "cp " <> storePathToText storeDir source <> " " <> shellQuote relativeSource
@@ -317,6 +312,143 @@ writeModuleTreeDerivation storeDir ops options treeName memo = do
           <> substitutesEnvironment options
       }
     pure drvPath
+
+-- | One @ghc@ call that compiles a non-Haskell source, such as a C file,
+-- in one way.
+data SourceCompileCall = SourceCompileCall
+  { sourceCompileArguments :: [Text]
+  -- ^ All of @ghc@'s arguments, the source file's included.
+  , sourceCompileObjectFile :: Text
+  -- ^ The object file that the call writes, relative to the working
+  -- directory.
+  } deriving (Eq, Ord, Show)
+
+-- | Write the derivation that compiles one non-Haskell source, such as a
+-- C, C++, assembly or C-- file, with one @ghc@ call per way. Its @object@
+-- output has the objects at their paths in the working directory. Each
+-- call has all of its flags, so the options' 'ghcFlags' and
+-- 'outputDirectory' don't apply.
+writeSourceDerivation
+  :: MonadFail m
+  => StoreDir
+  -> StoreOperations m
+  -> CompileOptions
+  -> FilePath
+  -- ^ The directory that the source path is relative to.
+  -> FilePath
+  -- ^ The source file, which goes to the same relative path in the
+  -- working directory.
+  -> [SourceCompileCall]
+  -> m StorePath
+writeSourceDerivation storeDir ops options sourceRoot sourcePath calls = do
+    let rendered = pathOrPlaceholderFromSingleDerivedPath storeDir
+        ghc = rendered (ghcPath options)
+        bash = rendered (bashPath options)
+        coreutils = rendered (coreutilsPath options)
+        relativeSource = T.pack sourcePath
+        entries = workingDirectoryEntries options
+        compileCommands call =
+          let objectFile = shellQuote (sourceCompileObjectFile call)
+              objectOutput = "\"$object\"/" <> objectFile
+          in
+            [ "mkdir -p \"$(dirname " <> objectFile <> ")\""
+            , T.unwords $ (ghc <> "/bin/ghc") : map shellQuote (sourceCompileArguments call)
+            , "mkdir -p \"$(dirname " <> objectOutput <> ")\""
+            , "cp " <> objectFile <> " " <> objectOutput
+            ]
+
+    Right source <- insertFileFromPath ops
+      (sourceRoot <> "/" <> sourcePath)
+      (storeNameify (T.pack (takeFileName sourcePath)))
+
+    Right drvPath <- insertDerivation ops $ Derivation
+      { name = bad $ storeNameify $ "compile-" <> relativeSource
+      , outputs = outputsFromList [object]
+      , inputs = foldMap
+          derivationInputsFromSingleDerivedPath
+          $ SingleDerivedPath_Opaque source
+          : ghcPath options
+          : bashPath options
+          : coreutilsPath options
+          : flagInputs options
+          <> toolPaths options
+          <> (contents <$> entries)
+      , platform = buildPlatform options
+      , builder = bash <> "/bin/bash"
+      , args = V.fromList
+          [ "-c"
+          , T.intercalate ";" $
+            [ "set -eu"
+            , "mkdir -p " <> shellQuote (workingDirectory options)
+            , "cd " <> shellQuote (workingDirectory options)
+            ]
+            <> concatMap (copyEntryCommands storeDir) entries
+            <>
+            [ "mkdir -p \"$(dirname " <> shellQuote relativeSource <> ")\""
+            , "cp --no-preserve=mode " <> storePathToText storeDir source <> " " <> shellQuote relativeSource
+            ]
+            <> concatMap compileCommands calls
+          , "compile"
+          ]
+      , env = Map.fromList $
+          [ ("object", renderPlaceholder $ createPlaceholder object)
+          , ("PATH", T.intercalate ":" (map (<> "/bin") (coreutils : map rendered (toolPaths options))))
+          ]
+          <> substitutesEnvironment options
+      }
+    pure drvPath
+
+-- | Write a derivation that copies the @object@ outputs of the given
+-- source derivations into one directory tree. It gets the outputs as
+-- arguments, not in its script, so that a unit with thousands of sources
+-- doesn't make the script longer than one argument may be.
+writeSourceObjectTreeDerivation
+  :: MonadFail m
+  => StoreDir
+  -> StoreOperations m
+  -> CompileOptions
+  -> StorePathName
+  -> [StorePath]
+  -> m StorePath
+writeSourceObjectTreeDerivation storeDir ops options treeName sourceDrvs = do
+    let rendered = pathOrPlaceholderFromSingleDerivedPath storeDir
+        bash = rendered (bashPath options)
+        coreutils = rendered (coreutilsPath options)
+        objects = [SingleDerivedPath_Built (SingleDerivedPath_Opaque sourceDrv) object | sourceDrv <- sourceDrvs]
+
+    Right drvPath <- insertDerivation ops $ Derivation
+      { name = treeName
+      , outputs = outputsFromList [out]
+      , inputs = foldMap
+          derivationInputsFromSingleDerivedPath
+          $ bashPath options
+          : coreutilsPath options
+          : objects
+      , platform = buildPlatform options
+      , builder = bash <> "/bin/bash"
+      , args = V.fromList $
+          [ "-c"
+          , "set -eu; mkdir -p \"$out\"; for objects in \"$@\"; do cp -r --no-preserve=mode \"$objects\"/. \"$out\"/; done"
+          , "collect"
+          ]
+          <> map rendered objects
+      , env = Map.fromList $
+          [ ("out", renderPlaceholder $ createPlaceholder out)
+          , ("PATH", coreutils <> "/bin")
+          ]
+          <> substitutesEnvironment options
+      }
+    pure drvPath
+
+copyEntryCommands :: StoreDir -> WorkingDirectoryEntry -> [Text]
+copyEntryCommands storeDir entry =
+  [ "mkdir -p \"$(dirname " <> shellQuote (relativePath entry) <> ")\""
+  , "cp -rT --no-preserve=mode "
+      <> pathOrPlaceholderFromSingleDerivedPath storeDir (contents entry)
+      <> (if T.null (contentsSubpath entry) then "" else "/" <> shellQuote (contentsSubpath entry))
+      <> " "
+      <> shellQuote (relativePath entry)
+  ]
 
 -- | Nix's @derivation@ writes @allowSubstitutes = false@ as the empty
 -- string.
