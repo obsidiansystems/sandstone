@@ -1,3 +1,4 @@
+{-# Language LambdaCase #-}
 {-# Language NamedFieldPuns #-}
 -- | Store operations over the Nix daemon protocol.
 --
@@ -13,7 +14,8 @@ module Sandstone.RemoteStore
   ( BuilderRpcM
   , runBuilderRpc
   , runStoreRpc
-  , builderSocketPath
+  , builderStoreConnection
+  , daemonConnection
   , remoteStoreOps
   , declaredStoreOps
   , registerOutput
@@ -40,7 +42,7 @@ import Data.Text (Text)
 import Data.Text.Encoding qualified as T
 import Data.Text.Lazy qualified as TL
 import Data.Text.Lazy.Builder qualified as TLB
-import System.Environment (getEnv)
+import System.Environment (lookupEnv)
 import System.Nix.Build (BuildMode(..))
 import System.Nix.ContentAddress
 import System.Nix.Derivation
@@ -76,27 +78,35 @@ newtype BuilderRpcM a = BuilderRpcM (RemoteStoreT IO a)
 instance MonadFail BuilderRpcM where
   fail = throwError . RemoteStoreError_Fixme
 
--- | The daemon socket a @builder-rpc-v0@ builder is given.
-builderSocketPath :: IO FilePath
-builderSocketPath = do
-  remote <- getEnv "NIX_REMOTE"
-  case List.stripPrefix "unix://" remote of
-    Just p -> pure p
-    Nothing -> fail $ "NIX_REMOTE is not a unix:// daemon socket: " <> remote
+-- | The daemon socket that a @builder-rpc-v0@ builder gets in
+-- @NIX_REMOTE@.
+builderStoreConnection :: IO StoreConnection
+builderStoreConnection =
+  lookupEnv "NIX_REMOTE" >>= \case
+    Nothing -> fail "NIX_REMOTE isn't set, so the derivation doesn't have the builder-rpc-v0 system feature"
+    Just _ -> storeConnectionFromEnvironment >>= either fail pure
+
+-- | The daemon socket at the given path, or else the daemon that
+-- @NIX_REMOTE@ names.
+daemonConnection :: Maybe FilePath -> IO StoreConnection
+daemonConnection =
+  maybe
+    (storeConnectionFromEnvironment >>= either fail pure)
+    (pure . StoreConnection_Socket . StoreSocketPath)
 
 -- | Connect to the builder's daemon socket and run an action against
 -- it, with the protocol profile pinned to 'builderRpcV0' ahead of the
 -- handshake so that 'submitOutput' and 'addToStoreScanning' are
 -- negotiated.
-runBuilderRpc :: FilePath -> BuilderRpcM a -> IO (Either RemoteStoreError a)
-runBuilderRpc socketPath (BuilderRpcM action) =
-  fst <$> runStoreConnectionWithVersion builderRpcV0 (StoreConnection_Socket (StoreSocketPath socketPath)) action
+runBuilderRpc :: StoreConnection -> BuilderRpcM a -> IO (Either RemoteStoreError a)
+runBuilderRpc connection (BuilderRpcM action) =
+  fst <$> runStoreConnectionWithVersion builderRpcV0 connection action
 
 -- | Connect to an ordinary daemon socket with the default protocol
 -- profile.
-runStoreRpc :: FilePath -> BuilderRpcM a -> IO (Either RemoteStoreError a)
-runStoreRpc socketPath (BuilderRpcM action) =
-  fst <$> runStoreConnection (StoreConnection_Socket (StoreSocketPath socketPath)) action
+runStoreRpc :: StoreConnection -> BuilderRpcM a -> IO (Either RemoteStoreError a)
+runStoreRpc connection (BuilderRpcM action) =
+  fst <$> runStoreConnection connection action
 
 remoteStoreOps :: StoreOperations BuilderRpcM
 remoteStoreOps = StoreOperations
