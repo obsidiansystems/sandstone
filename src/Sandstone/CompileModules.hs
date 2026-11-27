@@ -175,9 +175,11 @@ writeModuleDerivation log storeDir ops options sourceRoot sourcePath moduleInput
 
     let interfaceOf = flip SingleDerivedPath_Built interface . SingleDerivedPath_Opaque
     let relativeSource = T.pack (sourcePath module')
-    let built ext = outputDirectory options <> "/" <> T.pack (pathNoExt module') <> "." <> ext
-    let objectOutput ext = "$object/" <> T.pack (pathNoExt module') <> "." <> ext
-    let interfaceOutput ext = "$interface/" <> T.pack (pathNoExt module') <> "." <> ext
+    -- A module's name, and so its path, can have an apostrophe.
+    let modulePath ext = T.pack (pathNoExt module') <> "." <> ext
+    let built ext = shellQuote (outputDirectory options <> "/" <> modulePath ext)
+    let objectOutput ext = "\"$object\"/" <> shellQuote (modulePath ext)
+    let interfaceOutput ext = "\"$interface\"/" <> shellQuote (modulePath ext)
     -- ghc -M ignores the suffix flags, so the module graph names o and hi
     -- files whatever the flags say.
     let flagSuffix flag defaultSuffix =
