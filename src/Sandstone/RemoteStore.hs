@@ -34,9 +34,7 @@ import Data.HashSet (HashSet)
 import Data.HashSet qualified as HashSet
 import Data.List qualified as List
 import Data.Map qualified as Map
-import Data.Map.Monoidal (getMonoidalMap)
 import Data.Text qualified as T
-import Data.These (These (..), fromThese)
 import Data.Set qualified as Set
 import Data.Some
 import Data.Text (Text)
@@ -118,7 +116,7 @@ remoteStoreOps = StoreOperations
   { insertDerivation = \derivationWithoutMentionedInputs -> let drv = withMentionedInputs storeDir derivationWithoutMentionedInputs in
       withValidName (unStorePathName (name drv) <> ".drv") $ \drvName -> do
         sd <- getStoreDir
-        aterm <- derivationATerm sd drv
+        let aterm = derivationATerm sd drv
         addedDerivationPath <- addToStoreScanning
           drvName
           -- The daemon reads text and flat adds as raw file contents,
@@ -144,7 +142,7 @@ declaredStoreOps = StoreOperations
   { insertDerivation = \derivationWithoutMentionedInputs -> let drv = withMentionedInputs storeDir derivationWithoutMentionedInputs in
       withValidName (unStorePathName (name drv) <> ".drv") $ \drvName -> do
         sd <- getStoreDir
-        aterm <- derivationATerm sd drv
+        let aterm = derivationATerm sd drv
         addTextToStore
           (StoreText drvName aterm)
           (inputStorePaths drv)
@@ -237,49 +235,6 @@ realiseDerivation drv =
     (Set.singleton $ DerivedPath_Built (SingleDerivedPath_Opaque drv) OutputsSpec_All)
     BuildMode_Normal
 
--- | Uses the @xp-dyn-drv@ format version when an input is an output of
--- a dynamic derivation.
-derivationATerm :: Applicative m => StoreDir -> Derivation -> m Text
-derivationATerm sd drv = pure $ withVersion $ TL.toStrict $ TLB.toLazyText $
-  ATerm.buildTraditionalDerivationWith
-    inputsBuilder
-    (\_ -> ATerm.buildFreeformDerivationOutput sd)
-    (withoutName drv{ outputs = fromSpecificOutputs sd (name drv) (outputs drv) })
-  where
-    -- Nix rejects inputs that are not in the order of their store
-    -- paths as text, which is not the order of 'StorePath' in every
-    -- version of hnix-store.
-    inStorePathOrder = List.sortOn (storePathToText sd)
-    drvInputs = List.sortOn (storePathToText sd . fst) $ Map.toList $ getMonoidalMap $ unDerivedPathMap $ drvs $ inputs drv
-
-    isDynamic (ChildNode node) = case node of
-      This _ -> False
-      _ -> True
-
-    withVersion aterm
-      | any (isDynamic . snd) drvInputs
-      , Just rest <- T.stripPrefix "Derive(" aterm = "DrvWithVersion(\"xp-dyn-drv\"," <> rest
-      | otherwise = aterm
-
-    inputsBuilder _ =
-      listOf (\(drvPath, node) -> "(" <> quoted (storePathToText sd drvPath) <> "," <> nodeBuilder node <> ")") drvInputs
-        <> ","
-        <> listOf (quoted . storePathToText sd) (inStorePathOrder $ Set.toList $ srcs $ inputs drv)
-
-    nodeBuilder (ChildNode node) =
-      let (outputNames, children) = fromThese mempty mempty node
-          outputNamesBuilder = listOf (quoted . outputNameToText) (Set.toList outputNames)
-      in if null children
-        then outputNamesBuilder
-        else "(" <> outputNamesBuilder <> ","
-          <> listOf
-              (\(outputName, child) -> "(" <> quoted (outputNameToText outputName) <> "," <> nodeBuilder child <> ")")
-              (Map.toList $ getMonoidalMap children)
-          <> ")"
-
-    listOf _ [] = "[]"
-    listOf element (first : rest) = "[" <> element first <> foldMap (\next -> "," <> element next) rest <> "]"
-
-    -- Store paths and output names do not contain characters that
-    -- ATerm escapes.
-    quoted text = "\"" <> TLB.fromText text <> "\""
+derivationATerm :: StoreDir -> Derivation -> Text
+derivationATerm sd drv = TL.toStrict $ TLB.toLazyText $
+  ATerm.buildDerivation sd (withoutName drv{ outputs = fromSpecificOutputs sd (name drv) (outputs drv) })
