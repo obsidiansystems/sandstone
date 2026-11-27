@@ -22,8 +22,10 @@ module Sandstone.RemoteStore
   ) where
 
 import Control.Exception (bracket)
+import Control.Monad (filterM, unless)
 import Control.Monad.Except (MonadError, throwError)
 import Control.Monad.IO.Class (MonadIO)
+import Crypto.Hash qualified
 import Data.Char (isAsciiLower, isAsciiUpper, isDigit)
 import Data.Default
 import Data.Dependent.Sum (DSum (..))
@@ -53,6 +55,7 @@ import System.Nix.Hash
 import System.Nix.Nar qualified as Nar
 import System.Nix.OutputName
 import System.Nix.StorePath
+import System.Nix.StorePath.ContentAddressed (References (..), makeFixedOutputPath)
 import System.Nix.Store.Remote
 import System.Nix.Store.Remote.MonadStore (RemoteStoreError(..))
 
@@ -116,13 +119,15 @@ remoteStoreOps = StoreOperations
       withValidName (unStorePathName (name drv) <> ".drv") $ \drvName -> do
         sd <- getStoreDir
         aterm <- derivationATerm sd drv
-        addToStoreScanning
+        addedDerivationPath <- addToStoreScanning
           drvName
           -- The daemon reads text and flat adds as raw file contents,
           -- only nar-method adds are NAR-encoded.
           (\yield -> yield $ T.encodeUtf8 aterm)
           ContentAddressMethod_Text
           (Some HashAlgo_SHA256)
+        requireInputsAsReferences sd drvName aterm drv addedDerivationPath
+        pure addedDerivationPath
   , insertFileFromPath = \fp fileName ->
       withValidName fileName $ \fileName' ->
         addToStoreScanning
@@ -180,6 +185,29 @@ withMentionedInputs sd drv = drv
       , afterPrefix <- drop 1 (T.splitOn storePrefix text)
       , Right path <- [parsePathFromText sd (storePrefix <> T.takeWhile isBaseNameCharacter afterPrefix)]
       ]
+
+-- | Fail when the daemon's scan gave the derivation other references
+-- than its inputs. Nix computes the path from the inputs, so it wouldn't
+-- find the derivation's outputs.
+requireInputsAsReferences :: StoreDir -> StorePathName -> Text -> Derivation -> StorePath -> BuilderRpcM ()
+requireInputsAsReferences sd drvName aterm drv addedDerivationPath =
+  unless (addedDerivationPath == pathFromInputs) $ do
+    -- The restricted store reports the paths that this builder can't
+    -- see as not valid.
+    unseenInputs <- filterM (fmap not . isValidPath) (HashSet.toList inputPaths)
+    fail $ "the daemon gave " <> rendered addedDerivationPath
+      <> " other references than its inputs, so Nix would look for its outputs under "
+      <> rendered pathFromInputs
+      <> ". Inputs that this builder can't see: "
+      <> (if null unseenInputs then "none" else unwords (List.sort (map rendered unseenInputs)))
+  where
+    rendered = T.unpack . storePathToText sd
+    inputPaths = inputStorePaths drv
+    pathFromInputs =
+      makeFixedOutputPath sd ContentAddressMethod_Text
+        (HashAlgo_SHA256 :=> Crypto.Hash.hash (T.encodeUtf8 aterm))
+        (References inputPaths False)
+        drvName
 
 withValidName
   :: Applicative m
