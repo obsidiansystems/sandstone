@@ -26,7 +26,7 @@ import Prelude hiding (log)
 
 import Control.Monad.Trans.State
 import Control.Monad.Trans.Class
-import Data.Char (isAlphaNum)
+import Data.Char (isAlphaNum, isAscii)
 import Data.Graph
 import Data.Map (Map)
 import Data.Map qualified as Map
@@ -257,6 +257,9 @@ writeModuleDerivation log storeDir ops options sourceRoot sourcePath moduleInput
           [ ("object", renderPlaceholder $ createPlaceholder object)
           , ("interface", renderPlaceholder $ createPlaceholder interface)
           , ("PATH", T.intercalate ":" (map (<> "/bin") (coreutils : map rendered (toolPaths options))))
+          -- ghc encodes file names in the locale's encoding, and a
+          -- module's name can have letters outside ASCII.
+          , ("LANG", "C.UTF-8")
           ]
           <> substitutesEnvironment options
       }
@@ -395,6 +398,7 @@ writeSourceDerivation storeDir ops options sourceRoot sourcePath calls = do
       , env = Map.fromList $
           [ ("object", renderPlaceholder $ createPlaceholder object)
           , ("PATH", T.intercalate ":" (map (<> "/bin") (coreutils : map rendered (toolPaths options))))
+          , ("LANG", "C.UTF-8")
           ]
           <> substitutesEnvironment options
       }
@@ -460,15 +464,15 @@ substitutesEnvironment options
   | otherwise = [("allowSubstitutes", "")]
 
 -- | A store path name for a module or file name. Such a name can have
--- characters that a store path name cannot, like an apostrophe, and it
--- can start with a dot.
+-- characters that a store path name cannot, like an apostrophe or a
+-- letter outside ASCII, and it can start with a dot.
 storeNameify :: Text -> Text
 storeNameify text = case T.uncons replaced of
   Just ('.', rest) -> T.cons '_' rest
   Just _ -> replaced
   Nothing -> "_"
   where
-    replaced = T.map (\c -> if isAlphaNum c || c `elem` ("+-._?=" :: String) then c else '-') text
+    replaced = T.map (\c -> if isAscii c && isAlphaNum c || c `elem` ("+-._?=" :: String) then c else '-') text
 
 -- | A word of a @bash -c@ script. A @ghc@ flag can contain spaces and
 -- parentheses, as a @-package-id@ argument with a module renaming does.
