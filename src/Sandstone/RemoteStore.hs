@@ -23,12 +23,9 @@ module Sandstone.RemoteStore
   , storeDir
   ) where
 
-import Control.Monad (filterM, unless)
 import Control.Monad.Except (MonadError, throwError)
 import Control.Monad.IO.Class (MonadIO)
-import Crypto.Hash qualified
 import Data.Default
-import Data.Dependent.Sum (DSum (..))
 import Data.HashSet (HashSet)
 import Data.HashSet qualified as HashSet
 import Data.List qualified as List
@@ -51,7 +48,6 @@ import System.Nix.Nar qualified as Nar
 import System.Nix.OutputName
 import System.Nix.StorePath
 import System.Nix.StringContext
-import System.Nix.StorePath.ContentAddressed (References (..), makeFixedOutputPath)
 import System.Nix.Store.Remote
 import System.Nix.Store.Remote.MonadStore (RemoteStoreError(..))
 
@@ -108,20 +104,7 @@ runStoreRpc connection (BuilderRpcM action) =
 
 remoteStoreOps :: StoreOperations BuilderRpcM
 remoteStoreOps = StoreOperations
-  { insertDerivation = \contextDerivation -> do
-      drv <- derivationWithInputs contextDerivation
-      withValidName (unStorePathName (name drv) <> ".drv") $ \drvName -> do
-        sd <- getStoreDir
-        let aterm = derivationATerm sd drv
-        addedDerivationPath <- addToStoreScanning
-          drvName
-          -- The daemon reads text and flat adds as raw file contents,
-          -- only nar-method adds are NAR-encoded.
-          (\yield -> yield $ T.encodeUtf8 aterm)
-          ContentAddressMethod_Text
-          (Some HashAlgo_SHA256)
-        requireInputsAsReferences sd drvName aterm drv addedDerivationPath
-        pure addedDerivationPath
+  { insertDerivation = insertDerivationWithInputsAsReferences
   , insertFileFromPath = \fp fileName ->
       withValidName fileName $ \fileName' ->
         addToStoreScanning
@@ -135,15 +118,7 @@ remoteStoreOps = StoreOperations
 -- ordinary daemon connections don't offer the scanning operation.
 declaredStoreOps :: StoreOperations BuilderRpcM
 declaredStoreOps = StoreOperations
-  { insertDerivation = \contextDerivation -> do
-      drv <- derivationWithInputs contextDerivation
-      withValidName (unStorePathName (name drv) <> ".drv") $ \drvName -> do
-        sd <- getStoreDir
-        let aterm = derivationATerm sd drv
-        addTextToStore
-          (StoreText drvName aterm)
-          (inputStorePaths drv)
-          RepairMode_DontRepair
+  { insertDerivation = insertDerivationWithInputsAsReferences
   , insertFileFromPath = \fp fileName ->
       withValidName fileName $ \fileName' ->
         addToStore
@@ -167,28 +142,48 @@ derivationWithInputs contextDerivation =
           <> " refers to the whole closure of " <> show closureDerivations
           <> ", whose inputs this store doesn't compute"
 
--- | Fail when the daemon's scan gave the derivation other references
--- than its inputs. Nix computes the path from the inputs, so it wouldn't
--- find the derivation's outputs.
-requireInputsAsReferences :: StoreDir -> StorePathName -> Text -> Derivation -> StorePath -> BuilderRpcM ()
-requireInputsAsReferences sd drvName aterm drv addedDerivationPath =
-  unless (addedDerivationPath == pathFromInputs) $ do
-    -- The restricted store reports the paths that this builder can't
-    -- see as not valid.
-    unseenInputs <- filterM (fmap not . isValidPath) (HashSet.toList inputPaths)
-    fail $ "the daemon gave " <> rendered addedDerivationPath
-      <> " other references than its inputs, so Nix would look for its outputs under "
-      <> rendered pathFromInputs
-      <> ". Inputs that this builder can't see: "
-      <> (if null unseenInputs then "none" else unwords (List.sort (map rendered unseenInputs)))
+-- | Nix computes a derivation's path from its inputs, so they are its
+-- references.
+insertDerivationWithInputsAsReferences :: ContextDerivation DerivationOutputs -> BuilderRpcM (Either InvalidPathError StorePath)
+insertDerivationWithInputsAsReferences contextDerivation = do
+  drv <- derivationWithInputs contextDerivation
+  withValidName (unStorePathName (name drv) <> ".drv") $ \drvName -> do
+    sd <- getStoreDir
+    let aterm = derivationATerm sd drv
+    requireMentionedPathsAsInputs sd drvName aterm drv
+    addToStore
+      drvName
+      -- The daemon reads text and flat adds as raw file contents, only
+      -- nar-method adds are NAR-encoded.
+      (\yield -> yield $ T.encodeUtf8 aterm)
+      ContentAddressMethod_Text
+      (Some HashAlgo_SHA256)
+      (Set.fromList (HashSet.toList (inputStorePaths drv)))
+      RepairMode_DontRepair
+
+-- | Fail when the derivation names a store path that isn't an input or one
+-- of its outputs, since Nix wouldn't put it in the sandbox and the garbage
+-- collector could delete it.
+requireMentionedPathsAsInputs :: MonadFail m => StoreDir -> StorePathName -> Text -> Derivation -> m ()
+requireMentionedPathsAsInputs sd drvName aterm drv =
+  case HashSet.toList (hashPartsIn aterm `HashSet.difference` knownHashParts) of
+    [] -> pure ()
+    unknownHashParts -> fail $ "the derivation " <> T.unpack (unStorePathName drvName)
+      <> " names store paths that aren't among its inputs: "
+      <> unwords (List.sort [T.unpack storePrefix <> T.unpack hashPart <> "-..." | hashPart <- unknownHashParts])
   where
-    rendered = T.unpack . storePathToText sd
-    inputPaths = inputStorePaths drv
-    pathFromInputs =
-      makeFixedOutputPath sd ContentAddressMethod_Text
-        (HashAlgo_SHA256 :=> Crypto.Hash.hash (T.encodeUtf8 aterm))
-        (References inputPaths False)
-        drvName
+    storePrefix = T.decodeUtf8 (unStoreDir sd) <> "/"
+    -- The outputs come first in the ATerm, before the input derivations.
+    (outputsPart, _) = T.breakOn "],[" aterm
+    knownHashParts = hashPartsIn (T.unwords (map (storePathToText sd) (HashSet.toList (inputStorePaths drv)))) <> hashPartsIn outputsPart
+    hashPartsIn text = HashSet.fromList
+      [ hashPart
+      | afterPrefix <- drop 1 (T.splitOn storePrefix text)
+      , let (hashPart, afterHash) = T.splitAt 32 afterPrefix
+      , T.length hashPart == 32
+      , "-" `T.isPrefixOf` afterHash
+      , T.all (`elem` ("0123456789abcdfghijklmnpqrsvwxyz" :: String)) hashPart
+      ]
 
 withValidName
   :: Applicative m
