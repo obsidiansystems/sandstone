@@ -40,10 +40,10 @@ import Data.Text qualified as T
 import Data.Vector qualified as V
 import System.FilePath (takeExtension, takeFileName)
 import System.Nix.DerivedPath
-import System.Nix.Derivation
 import System.Nix.JSON ()
 import System.Nix.Placeholder
 import System.Nix.StorePath
+import System.Nix.StringContext
 
 import Sandstone.GhcMakefile.Graph
 import Sandstone.WriteDerivation
@@ -51,6 +51,7 @@ import Sandstone.WriteDerivation
   , DrvMemo
   , out, object, interface
   , outputsFromList
+  , intercalateContext
   )
 
 -- | A file or directory that every compile derivation copies into its
@@ -92,15 +93,17 @@ data CompileOptions = CompileOptions
   , lndirPath :: SingleDerivedPath
   , buildPlatform :: Text
   -- | The flags of every @ghc -c@ call, without source files or
-  -- module names.
-  , ghcFlags :: [Text]
+  -- module names. Their context is the store objects that they name.
+  , ghcFlags :: [ContextText]
   -- | The directory that @ghc@ runs in, relative to the build
   -- directory. Flags with absolute paths name files in it.
   , workingDirectory :: Text
   -- | Where the flags make @ghc@ write objects and interfaces,
   -- relative to the working directory, such as @dist/build@.
   , outputDirectory :: Text
-  -- | Store objects that the flags name, such as package databases.
+  -- | Store objects that the flags need without naming them, such as
+  -- a library whose include directory is in their closure. Each
+  -- compile derivation names them in its @flagInputs@ variable.
   , flagInputs :: [SingleDerivedPath]
   -- | Store objects with a @bin@ directory of programs that @ghc@
   -- runs, such as a preprocessor that a module names with @-pgmF@.
@@ -170,11 +173,11 @@ writeModuleDerivation log storeDir ops options sourceRoot sourcePath moduleInput
 
     Just dependencyDrvs <- pure $ traverse (flip Map.lookup memo) dependencies
 
-    let rendered = pathOrPlaceholderFromSingleDerivedPath storeDir
-    let ghc = rendered (ghcPath options)
-    let bash = rendered (bashPath options)
-    let coreutils = rendered (coreutilsPath options)
-    let lndir = rendered (lndirPath options)
+    let pathText = derivedPathText storeDir
+    let ghc = pathText (ghcPath options)
+    let bash = pathText (bashPath options)
+    let coreutils = pathText (coreutilsPath options)
+    let lndir = pathText (lndirPath options)
 
     let interfaceOf = flip SingleDerivedPath_Built interface . SingleDerivedPath_Opaque
     let relativeSource = T.pack (sourcePath module')
@@ -183,79 +186,72 @@ writeModuleDerivation log storeDir ops options sourceRoot sourcePath moduleInput
     let built ext = shellQuote (outputDirectory options <> "/" <> modulePath ext)
     let objectOutput ext = "\"$object\"/" <> shellQuote (modulePath ext)
     let interfaceOutput ext = "\"$interface\"/" <> shellQuote (modulePath ext)
+    let flagTexts = contextText <$> ghcFlags options
     -- ghc -M ignores the suffix flags, so the module graph names o and hi
     -- files whatever the flags say.
     let flagSuffix flag defaultSuffix =
           (if hsBoot module' then (<> "-boot") else id) $
-            last (defaultSuffix : [suffix | (given, suffix) <- zip (ghcFlags options) (drop 1 (ghcFlags options)), given == flag])
+            last (defaultSuffix : [suffix | (given, suffix) <- zip flagTexts (drop 1 flagTexts), given == flag])
     let objectExtension = flagSuffix "-osuf" "o"
     let interfaceExtension = flagSuffix "-hisuf" "hi"
     let dynamicObjectExtension = flagSuffix "-dynosuf" "dyn_o"
     let dynamicInterfaceExtension = flagSuffix "-dynhisuf" "dyn_hi"
-    let dynamicToo = "-dynamic-too" `elem` ghcFlags options
+    let dynamicToo = "-dynamic-too" `elem` flagTexts
 
     let linkedOutputs =
-          [(outputDirectory options, rendered (interfaceOf dependencyDrv)) | dependencyDrv <- dependencyDrvs]
-            <> [(outputDirectory options, rendered dependencyObject) | dependencyObject <- dependencyObjects]
-            <> [(interfaceDirectory external, rendered (interfaceOf (compileDerivation external))) | external <- externals]
+          [(outputDirectory options, pathText (interfaceOf dependencyDrv)) | dependencyDrv <- dependencyDrvs]
+            <> [(outputDirectory options, pathText dependencyObject) | dependencyObject <- dependencyObjects]
+            <> [(interfaceDirectory external, pathText (interfaceOf (compileDerivation external))) | external <- externals]
 
-    Right drvPath <- insertDerivation ops $ Derivation
-      { name = compileDerivationName dottedName
-      , outputs = outputsFromList [object, interface]
-      , inputs = foldMap
-          derivationInputsFromSingleDerivedPath
-          $ SingleDerivedPath_Opaque source
-          : ghcPath options
-          : bashPath options
-          : coreutilsPath options
-          : lndirPath options
-          : flagInputs options
-          <> toolPaths options
-          <> (contents <$> entries)
-          <> dependencyObjects
-          <> (interfaceOf <$> dependencyDrvs)
-          <> (interfaceOf . compileDerivation <$> externals)
-      , platform = buildPlatform options
-      , builder = bash <> "/bin/bash"
-      , args = V.fromList
+    Right drvPath <- insertDerivation ops $ ContextDerivation
+      { contextDerivationName = compileDerivationName dottedName
+      , contextDerivationOutputs = outputsFromList [object, interface]
+      , contextDerivationPlatform = buildPlatform options
+      , contextDerivationBuilder = bash <> "/bin/bash"
+      , contextDerivationArgs = V.fromList
           [ "-c"
-          , T.intercalate ";" $
+          , intercalateContext ";" $
             [ "set -eu"
-            , "mkdir -p " <> shellQuote (workingDirectory options)
-            , "cd " <> shellQuote (workingDirectory options)
-            , "mkdir -p " <> shellQuote (outputDirectory options)
+            , "mkdir -p " <> textWithoutContext (shellQuote (workingDirectory options))
+            , "cd " <> textWithoutContext (shellQuote (workingDirectory options))
+            , "mkdir -p " <> textWithoutContext (shellQuote (outputDirectory options))
             ]
             <>
             -- Each linked output is a pair of arguments: the directory and
             -- the output to link into it.
             [ forArgumentPairs (length linkedOutputs) ("mkdir -p \"$1\"; " <> lndir <> "/bin/lndir -silent \"$2\" \"$1\"")
             , forArgumentPairs (length entries) copyEntryCommand
-            , "mkdir -p \"$(dirname " <> shellQuote relativeSource <> ")\""
-            , "cp " <> storePathToText storeDir source <> " " <> shellQuote relativeSource
+            , textWithoutContext $ "mkdir -p \"$(dirname " <> shellQuote relativeSource <> ")\""
+            , "cp " <> storePathText storeDir source <> " " <> textWithoutContext (shellQuote relativeSource)
             -- The arguments that are left are the flags.
-            , ghc <> "/bin/ghc -c " <> shellQuote relativeSource <> " \"$@\""
-            , "mkdir -p \"$(dirname " <> objectOutput objectExtension <> ")\" \"$(dirname " <> interfaceOutput interfaceExtension <> ")\""
-            , "cp " <> built objectExtension <> " " <> objectOutput objectExtension
-            , "cp " <> built interfaceExtension <> " " <> interfaceOutput interfaceExtension
+            , ghc <> textWithoutContext ("/bin/ghc -c " <> shellQuote relativeSource <> " \"$@\"")
             ]
             <>
-            (if dynamicToo
-              then
-                [ "cp " <> built dynamicObjectExtension <> " " <> objectOutput dynamicObjectExtension
-                , "cp " <> built dynamicInterfaceExtension <> " " <> interfaceOutput dynamicInterfaceExtension
+            map textWithoutContext
+              ( [ "mkdir -p \"$(dirname " <> objectOutput objectExtension <> ")\" \"$(dirname " <> interfaceOutput interfaceExtension <> ")\""
+                , "cp " <> built objectExtension <> " " <> objectOutput objectExtension
+                , "cp " <> built interfaceExtension <> " " <> interfaceOutput interfaceExtension
                 ]
-              else [])
+                <>
+                (if dynamicToo
+                  then
+                    [ "cp " <> built dynamicObjectExtension <> " " <> objectOutput dynamicObjectExtension
+                    , "cp " <> built dynamicInterfaceExtension <> " " <> interfaceOutput dynamicInterfaceExtension
+                    ]
+                  else [])
+              )
           , "compile"
           ]
           <> V.fromList
-            ( concat [[directory, output] | (directory, output) <- linkedOutputs]
+            ( concat [[textWithoutContext directory, output] | (directory, output) <- linkedOutputs]
                 <> concatMap (entryArguments storeDir) entries
                 <> ghcFlags options
             )
-      , env = Map.fromList $
-          [ ("object", renderPlaceholder $ createPlaceholder object)
-          , ("interface", renderPlaceholder $ createPlaceholder interface)
-          , ("PATH", T.intercalate ":" (map (<> "/bin") (coreutils : map rendered (toolPaths options))))
+      , contextDerivationEnv = Map.fromList $
+          [ ("object", textWithoutContext $ renderPlaceholder $ createPlaceholder object)
+          , ("interface", textWithoutContext $ renderPlaceholder $ createPlaceholder interface)
+          , ("PATH", intercalateContext ":" (map (<> "/bin") (coreutils : map pathText (toolPaths options))))
+          , ("flagInputs", intercalateContext " " (map pathText (flagInputs options)))
           -- ghc encodes file names in the locale's encoding, and a
           -- module's name can have letters outside ASCII.
           , ("LANG", "C.UTF-8")
@@ -287,8 +283,9 @@ writeModuleTreeDerivation storeDir ops options treeName memo =
 -- | One @ghc@ call that compiles a non-Haskell source, such as a C file,
 -- in one way.
 data SourceCompileCall = SourceCompileCall
-  { sourceCompileArguments :: [Text]
-  -- ^ All of @ghc@'s arguments, the source file's included.
+  { sourceCompileArguments :: [ContextText]
+  -- ^ All of @ghc@'s arguments, the source file's included, with the
+  -- store objects that they name as context.
   , sourceCompileObjectFile :: Text
   -- ^ The object file that the call writes, relative to the working
   -- directory.
@@ -312,10 +309,10 @@ writeSourceDerivation
   -> [SourceCompileCall]
   -> m StorePath
 writeSourceDerivation storeDir ops options sourceRoot sourcePath calls = do
-    let rendered = pathOrPlaceholderFromSingleDerivedPath storeDir
-        ghc = rendered (ghcPath options)
-        bash = rendered (bashPath options)
-        coreutils = rendered (coreutilsPath options)
+    let pathText = derivedPathText storeDir
+        ghc = pathText (ghcPath options)
+        bash = pathText (bashPath options)
+        coreutils = pathText (coreutilsPath options)
         relativeSource = T.pack sourcePath
         entries = workingDirectoryEntries options
         -- Each call takes the next of the script's arguments.
@@ -324,50 +321,44 @@ writeSourceDerivation storeDir ops options sourceRoot sourcePath calls = do
               objectOutput = "\"$object\"/" <> objectFile
               argumentCount = T.pack (show (length (sourceCompileArguments call)))
           in
-            [ "mkdir -p \"$(dirname " <> objectFile <> ")\""
-            , ghc <> "/bin/ghc \"${@:1:" <> argumentCount <> "}\""
-            , "shift " <> argumentCount
-            , "mkdir -p \"$(dirname " <> objectOutput <> ")\""
-            , "cp " <> objectFile <> " " <> objectOutput
+            [ textWithoutContext $ "mkdir -p \"$(dirname " <> objectFile <> ")\""
+            , ghc <> textWithoutContext ("/bin/ghc \"${@:1:" <> argumentCount <> "}\"")
             ]
+            <> map textWithoutContext
+              [ "shift " <> argumentCount
+              , "mkdir -p \"$(dirname " <> objectOutput <> ")\""
+              , "cp " <> objectFile <> " " <> objectOutput
+              ]
 
     Right source <- insertFileFromPath ops
       (sourceRoot <> "/" <> sourcePath)
       (storeNameify (T.pack (takeFileName sourcePath)))
 
-    Right drvPath <- insertDerivation ops $ Derivation
-      { name = compileDerivationName relativeSource
-      , outputs = outputsFromList [object]
-      , inputs = foldMap
-          derivationInputsFromSingleDerivedPath
-          $ SingleDerivedPath_Opaque source
-          : ghcPath options
-          : bashPath options
-          : coreutilsPath options
-          : flagInputs options
-          <> toolPaths options
-          <> (contents <$> entries)
-      , platform = buildPlatform options
-      , builder = bash <> "/bin/bash"
-      , args = V.fromList
+    Right drvPath <- insertDerivation ops $ ContextDerivation
+      { contextDerivationName = compileDerivationName relativeSource
+      , contextDerivationOutputs = outputsFromList [object]
+      , contextDerivationPlatform = buildPlatform options
+      , contextDerivationBuilder = bash <> "/bin/bash"
+      , contextDerivationArgs = V.fromList
           [ "-c"
-          , T.intercalate ";" $
+          , intercalateContext ";" $
             [ "set -eu"
-            , "mkdir -p " <> shellQuote (workingDirectory options)
-            , "cd " <> shellQuote (workingDirectory options)
+            , "mkdir -p " <> textWithoutContext (shellQuote (workingDirectory options))
+            , "cd " <> textWithoutContext (shellQuote (workingDirectory options))
             ]
             <>
             [ forArgumentPairs (length entries) copyEntryCommand
-            , "mkdir -p \"$(dirname " <> shellQuote relativeSource <> ")\""
-            , "cp --no-preserve=mode " <> storePathToText storeDir source <> " " <> shellQuote relativeSource
+            , textWithoutContext $ "mkdir -p \"$(dirname " <> shellQuote relativeSource <> ")\""
+            , "cp --no-preserve=mode " <> storePathText storeDir source <> " " <> textWithoutContext (shellQuote relativeSource)
             ]
             <> concatMap compileCommands calls
           , "compile"
           ]
           <> V.fromList (concatMap (entryArguments storeDir) entries <> concatMap sourceCompileArguments calls)
-      , env = Map.fromList $
-          [ ("object", renderPlaceholder $ createPlaceholder object)
-          , ("PATH", T.intercalate ":" (map (<> "/bin") (coreutils : map rendered (toolPaths options))))
+      , contextDerivationEnv = Map.fromList $
+          [ ("object", textWithoutContext $ renderPlaceholder $ createPlaceholder object)
+          , ("PATH", intercalateContext ":" (map (<> "/bin") (coreutils : map pathText (toolPaths options))))
+          , ("flagInputs", intercalateContext " " (map pathText (flagInputs options)))
           , ("LANG", "C.UTF-8")
           ]
           <> substitutesEnvironment options
@@ -399,28 +390,23 @@ writeOutputTreeDerivation
   -> [SingleDerivedPath]
   -> m StorePath
 writeOutputTreeDerivation storeDir ops options treeName outputs = do
-    let rendered = pathOrPlaceholderFromSingleDerivedPath storeDir
-        bash = rendered (bashPath options)
-        coreutils = rendered (coreutilsPath options)
+    let pathText = derivedPathText storeDir
+        bash = pathText (bashPath options)
+        coreutils = pathText (coreutilsPath options)
 
-    Right drvPath <- insertDerivation ops $ Derivation
-      { name = treeName
-      , outputs = outputsFromList [out]
-      , inputs = foldMap
-          derivationInputsFromSingleDerivedPath
-          $ bashPath options
-          : coreutilsPath options
-          : outputs
-      , platform = buildPlatform options
-      , builder = bash <> "/bin/bash"
-      , args = V.fromList $
+    Right drvPath <- insertDerivation ops $ ContextDerivation
+      { contextDerivationName = treeName
+      , contextDerivationOutputs = outputsFromList [out]
+      , contextDerivationPlatform = buildPlatform options
+      , contextDerivationBuilder = bash <> "/bin/bash"
+      , contextDerivationArgs = V.fromList $
           [ "-c"
           , "set -eu; mkdir -p \"$out\"; for output in \"$@\"; do cp -r --no-preserve=mode \"$output\"/. \"$out\"/; done"
           , "collect"
           ]
-          <> map rendered outputs
-      , env = Map.fromList $
-          [ ("out", renderPlaceholder $ createPlaceholder out)
+          <> map pathText outputs
+      , contextDerivationEnv = Map.fromList $
+          [ ("out", textWithoutContext $ renderPlaceholder $ createPlaceholder out)
           , ("PATH", coreutils <> "/bin")
           ]
           <> substitutesEnvironment options
@@ -430,25 +416,26 @@ writeOutputTreeDerivation storeDir ops options treeName outputs = do
 -- | A loop that runs the command once for each of the next pairs of the
 -- script's arguments, with the pair in @$1@ and @$2@, and shifts them
 -- off.
-forArgumentPairs :: Int -> Text -> Text
+forArgumentPairs :: Int -> ContextText -> ContextText
 forArgumentPairs pairCount command =
-  "for ((pair = 0; pair < " <> T.pack (show pairCount) <> "; pair++)); do " <> command <> "; shift 2; done"
+  textWithoutContext ("for ((pair = 0; pair < " <> T.pack (show pairCount) <> "; pair++)); do ")
+    <> command <> "; shift 2; done"
 
 -- | An entry's pair of arguments for 'copyEntryCommand': where it goes in
 -- the working directory, and what to copy there.
-entryArguments :: StoreDir -> WorkingDirectoryEntry -> [Text]
+entryArguments :: StoreDir -> WorkingDirectoryEntry -> [ContextText]
 entryArguments storeDir entry =
-  [ relativePath entry
-  , pathOrPlaceholderFromSingleDerivedPath storeDir (contents entry)
-      <> (if T.null (contentsSubpath entry) then "" else "/" <> contentsSubpath entry)
+  [ textWithoutContext (relativePath entry)
+  , derivedPathText storeDir (contents entry)
+      <> textWithoutContext (if T.null (contentsSubpath entry) then "" else "/" <> contentsSubpath entry)
   ]
 
-copyEntryCommand :: Text
+copyEntryCommand :: ContextText
 copyEntryCommand = "mkdir -p \"$(dirname \"$1\")\"; cp -rT --no-preserve=mode \"$2\" \"$1\""
 
 -- | Nix's @derivation@ writes @allowSubstitutes = false@ as the empty
 -- string.
-substitutesEnvironment :: CompileOptions -> [(Text, Text)]
+substitutesEnvironment :: CompileOptions -> [(Text, ContextText)]
 substitutesEnvironment options
   | allowSubstitutes options = []
   | otherwise = [("allowSubstitutes", "")]

@@ -4,6 +4,6 @@
   "branch": "cabal-sandstone-to-upstream",
   "private": false,
   "fetchSubmodules": true,
-  "rev": "028376e4d77adcb5b410f51cc5a7ff9ed7716815",
-  "sha256": "0x38zlq7jqcjfg9qy5mng4c2p7wv377251agi41sl8r1kgw53lyf"
+  "rev": "63ecf29818e431961101aca3f493d732b0ad7233",
+  "sha256": "00pak8bw1ipb6jjbkbrrk2zb4h70aapsxwsdigyrbdazqx1vqh43"
 }

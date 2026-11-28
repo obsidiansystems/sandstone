@@ -27,14 +27,11 @@ import Control.Monad (filterM, unless)
 import Control.Monad.Except (MonadError, throwError)
 import Control.Monad.IO.Class (MonadIO)
 import Crypto.Hash qualified
-import Data.Char (isAsciiLower, isAsciiUpper, isDigit)
 import Data.Default
 import Data.Dependent.Sum (DSum (..))
-import Data.Foldable (toList)
 import Data.HashSet (HashSet)
 import Data.HashSet qualified as HashSet
 import Data.List qualified as List
-import Data.Map qualified as Map
 import Data.Text qualified as T
 import Data.Set qualified as Set
 import Data.Some
@@ -53,6 +50,7 @@ import System.Nix.Hash
 import System.Nix.Nar qualified as Nar
 import System.Nix.OutputName
 import System.Nix.StorePath
+import System.Nix.StringContext
 import System.Nix.StorePath.ContentAddressed (References (..), makeFixedOutputPath)
 import System.Nix.Store.Remote
 import System.Nix.Store.Remote.MonadStore (RemoteStoreError(..))
@@ -110,7 +108,8 @@ runStoreRpc connection (BuilderRpcM action) =
 
 remoteStoreOps :: StoreOperations BuilderRpcM
 remoteStoreOps = StoreOperations
-  { insertDerivation = \derivationWithoutMentionedInputs -> let drv = withMentionedInputs storeDir derivationWithoutMentionedInputs in
+  { insertDerivation = \contextDerivation -> do
+      drv <- derivationWithInputs contextDerivation
       withValidName (unStorePathName (name drv) <> ".drv") $ \drvName -> do
         sd <- getStoreDir
         let aterm = derivationATerm sd drv
@@ -136,7 +135,8 @@ remoteStoreOps = StoreOperations
 -- ordinary daemon connections don't offer the scanning operation.
 declaredStoreOps :: StoreOperations BuilderRpcM
 declaredStoreOps = StoreOperations
-  { insertDerivation = \derivationWithoutMentionedInputs -> let drv = withMentionedInputs storeDir derivationWithoutMentionedInputs in
+  { insertDerivation = \contextDerivation -> do
+      drv <- derivationWithInputs contextDerivation
       withValidName (unStorePathName (name drv) <> ".drv") $ \drvName -> do
         sd <- getStoreDir
         let aterm = derivationATerm sd drv
@@ -155,31 +155,17 @@ declaredStoreOps = StoreOperations
           RepairMode_DontRepair
   }
 
--- | Declare every store path that the builder, args or env mention as
--- an input. The daemon scans the text for references, but Nix computes
--- the store path from the declared inputs, so an undeclared path makes
--- Nix miss the outputs it built.
-withMentionedInputs :: StoreDir -> Derivation -> Derivation
-withMentionedInputs sd drv = drv
-  { inputs = inputs drv <> foldMap (derivationInputsFromSingleDerivedPath . SingleDerivedPath_Opaque) mentioned }
-  where
-    storePrefix = T.decodeUtf8 (unStoreDir sd) <> "/"
-    isBaseNameCharacter character =
-      isAsciiLower character || isAsciiUpper character || isDigit character || character `elem` ("+-._?=" :: String)
-    -- A fixed-output derivation names its own output in the variable
-    -- of that output, which is not an input.
-    ownOutputs = case outputs drv of
-      _ :=> byName -> Set.map outputNameToText (Map.keysSet byName)
-    texts =
-      builder drv
-        : toList (args drv)
-        <> [value | (variable, value) <- Map.toList (env drv), variable `Set.notMember` ownOutputs]
-    mentioned =
-      [ path
-      | text <- texts
-      , afterPrefix <- drop 1 (T.splitOn storePrefix text)
-      , Right path <- [parsePathFromText sd (storePrefix <> T.takeWhile isBaseNameCharacter afterPrefix)]
-      ]
+-- | The derivation with the inputs of its context. A derivation with
+-- its whole closure as context would need the store to list that
+-- closure, and no derivation here refers to one.
+derivationWithInputs :: MonadFail m => ContextDerivation DerivationOutputs -> m Derivation
+derivationWithInputs contextDerivation =
+  case derivationFromContext contextDerivation of
+    (drv, closureDerivations)
+      | Set.null closureDerivations -> pure drv
+      | otherwise -> fail $ "the derivation " <> show (contextDerivationName contextDerivation)
+          <> " refers to the whole closure of " <> show closureDerivations
+          <> ", whose inputs this store doesn't compute"
 
 -- | Fail when the daemon's scan gave the derivation other references
 -- than its inputs. Nix computes the path from the inputs, so it wouldn't

@@ -4,7 +4,7 @@ source-repository-package
     type: git
     location: https://github.com/parenthetical/hnix-store.git
     branch: cabal-sandstone-to-upstream
-    tag: 028376e4d77adcb5b410f51cc5a7ff9ed7716815
+    tag: 63ecf29818e431961101aca3f493d732b0ad7233
     subdir: hnix-store-aterm
     subdir: hnix-store-core
     subdir: hnix-store-json
