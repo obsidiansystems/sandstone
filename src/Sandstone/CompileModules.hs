@@ -56,14 +56,13 @@ import Sandstone.WriteDerivation
   , intercalateContext
   )
 
--- | A file or directory that every compile derivation copies into its
--- working directory before @ghc@ runs.
+-- | A directory that every compile derivation links into its working
+-- directory before @ghc@ runs.
 data WorkingDirectoryEntry = WorkingDirectoryEntry
   { relativePath :: Text
   , contents :: SingleDerivedPath
   , contentsSubpath :: Text
-  -- ^ The file or directory to copy, relative to 'contents'. Empty for
-  -- all of it.
+  -- ^ The directory to link, relative to 'contents'. Empty for all of it.
   } deriving (Eq, Ord, Show)
 
 -- | What compiling one module needs next to the 'CompileOptions' of
@@ -92,7 +91,6 @@ data CompileOptions = CompileOptions
   { ghcPath :: SingleDerivedPath
   , bashPath :: SingleDerivedPath
   , coreutilsPath :: SingleDerivedPath
-  , lndirPath :: SingleDerivedPath
   , buildPlatform :: Text
   -- | The @ghc -c@ calls that compile each module, in order.
   , moduleCompileCalls :: [ModuleCompileCall]
@@ -196,7 +194,6 @@ writeModuleDerivation log storeDir ops options sourceRoot sourcePath moduleInput
     let ghc = pathText (ghcPath options)
     let bash = pathText (bashPath options)
     let coreutils = pathText (coreutilsPath options)
-    let lndir = pathText (lndirPath options)
 
     let interfaceOf = flip SingleDerivedPath_Built interface . SingleDerivedPath_Opaque
     let relativeSource = T.pack (sourcePath module')
@@ -223,10 +220,11 @@ writeModuleDerivation log storeDir ops options sourceRoot sourcePath moduleInput
             ]
               <> map textWithoutContext (concatMap copyOutputs (moduleCompileOutputs call))
 
-    let linkedOutputs =
+    let linkedTrees = linkGroups $
           [(outputDirectory options, pathText (interfaceOf dependencyDrv)) | dependencyDrv <- dependencyDrvs]
             <> [(outputDirectory options, pathText dependencyObject) | dependencyObject <- dependencyObjects]
             <> [(interfaceDirectory external, pathText (interfaceOf (compileDerivation external))) | external <- externals]
+            <> map (entryTree storeDir) entries
 
     Right drvPath <- insertDerivation ops $ ContextDerivation
       { contextDerivationName = compileDerivationName dottedName
@@ -241,20 +239,16 @@ writeModuleDerivation log storeDir ops options sourceRoot sourcePath moduleInput
             , "cd " <> textWithoutContext (shellQuote (workingDirectory options))
             , "mkdir -p " <> textWithoutContext (shellQuote (outputDirectory options))
             ]
+            <> linkTreesCommands linkedTrees
             <>
-            -- Each linked output is a pair of arguments: the directory and
-            -- the output to link into it.
-            [ forArgumentPairs (length linkedOutputs) ("mkdir -p \"$1\"; " <> lndir <> "/bin/lndir -silent \"$2\" \"$1\"")
-            , forArgumentPairs (length entries) copyEntryCommand
-            , textWithoutContext $ "mkdir -p \"$(dirname " <> shellQuote relativeSource <> ")\""
-            , "cp " <> storePathText storeDir source <> " " <> textWithoutContext (shellQuote relativeSource)
+            [ textWithoutContext $ "mkdir -p \"$(dirname " <> shellQuote relativeSource <> ")\""
+            , "ln -sfn " <> storePathText storeDir source <> " " <> textWithoutContext (shellQuote relativeSource)
             ]
             <> concatMap compileCommands (moduleCompileCalls options)
           , "compile"
           ]
           <> V.fromList
-            ( concat [[textWithoutContext directory, output] | (directory, output) <- linkedOutputs]
-                <> concatMap (entryArguments storeDir) entries
+            ( concatMap snd linkedTrees
                 <> concatMap moduleCompileFlags (moduleCompileCalls options)
             )
       , contextDerivationEnv = Map.fromList $
@@ -324,7 +318,7 @@ writeSourceDerivation storeDir ops options sourceRoot sourcePath calls = do
         bash = pathText (bashPath options)
         coreutils = pathText (coreutilsPath options)
         relativeSource = T.pack sourcePath
-        entries = workingDirectoryEntries options
+        linkedTrees = linkGroups (map (entryTree storeDir) (workingDirectoryEntries options))
         -- Each call takes the next of the script's arguments.
         compileCommands call =
           let objectFile = shellQuote (sourceCompileObjectFile call)
@@ -356,15 +350,15 @@ writeSourceDerivation storeDir ops options sourceRoot sourcePath calls = do
             , "mkdir -p " <> textWithoutContext (shellQuote (workingDirectory options))
             , "cd " <> textWithoutContext (shellQuote (workingDirectory options))
             ]
+            <> linkTreesCommands linkedTrees
             <>
-            [ forArgumentPairs (length entries) copyEntryCommand
-            , textWithoutContext $ "mkdir -p \"$(dirname " <> shellQuote relativeSource <> ")\""
-            , "cp --no-preserve=mode " <> storePathText storeDir source <> " " <> textWithoutContext (shellQuote relativeSource)
+            [ textWithoutContext $ "mkdir -p \"$(dirname " <> shellQuote relativeSource <> ")\""
+            , "ln -sfn " <> storePathText storeDir source <> " " <> textWithoutContext (shellQuote relativeSource)
             ]
             <> concatMap compileCommands calls
           , "compile"
           ]
-          <> V.fromList (concatMap (entryArguments storeDir) entries <> concatMap sourceCompileArguments calls)
+          <> V.fromList (concatMap snd linkedTrees <> concatMap sourceCompileArguments calls)
       , contextDerivationEnv = Map.fromList $
           [ ("object", textWithoutContext $ renderPlaceholder $ createPlaceholder object)
           , ("PATH", intercalateContext ":" (map (<> "/bin") (coreutils : map pathText (toolPaths options))))
@@ -423,25 +417,41 @@ writeOutputTreeDerivation storeDir ops options treeName outputs = do
       }
     pure drvPath
 
--- | A loop that runs the command once for each of the next pairs of the
--- script's arguments, with the pair in @$1@ and @$2@, and shifts them
--- off.
-forArgumentPairs :: Int -> ContextText -> ContextText
-forArgumentPairs pairCount command =
-  textWithoutContext ("for ((pair = 0; pair < " <> T.pack (show pairCount) <> "; pair++)); do ")
-    <> command <> "; shift 2; done"
-
--- | An entry's pair of arguments for 'copyEntryCommand': where it goes in
--- the working directory, and what to copy there.
-entryArguments :: StoreDir -> WorkingDirectoryEntry -> [ContextText]
-entryArguments storeDir entry =
-  [ textWithoutContext (relativePath entry)
+-- | Where an entry goes in the working directory, and the directory to
+-- link there.
+entryTree :: StoreDir -> WorkingDirectoryEntry -> (Text, ContextText)
+entryTree storeDir entry =
+  ( relativePath entry
   , derivedPathText storeDir (contents entry)
       <> textWithoutContext (if T.null (contentsSubpath entry) then "" else "/" <> contentsSubpath entry)
-  ]
+  )
 
-copyEntryCommand :: ContextText
-copyEntryCommand = "mkdir -p \"$(dirname \"$1\")\"; cp -rT --no-preserve=mode \"$2\" \"$1\""
+-- | The directory trees to link, by destination, in the order in which
+-- the destinations first appear.
+linkGroups :: [(Text, ContextText)] -> [(Text, [ContextText])]
+linkGroups trees =
+  [ (destination, [tree | (treeDestination, tree) <- trees, treeDestination == destination])
+  | destination <- nubOrdered (map fst trees)
+  ]
+  where
+    nubOrdered = go mempty
+    go _ [] = []
+    go seen (x : xs)
+      | x `elem` seen = go seen xs
+      | otherwise = x : go (x : seen) xs
+
+-- | One @cp -rs@ per destination, which makes writable directories for ghc
+-- and symbolic links to the files in the store. The trees are the script's
+-- next arguments, and a later tree wins where two have the same file.
+linkTreesCommands :: [(Text, [ContextText])] -> [ContextText]
+linkTreesCommands groups =
+  map textWithoutContext $
+    [ "mkdir -p " <> T.unwords (map (shellQuote . fst) groups) | not (null groups) ]
+      <> [ "trees=(\"${@:1:" <> count <> "}\"); shift " <> count
+             <> "; cp -rs --no-preserve=mode --remove-destination \"${trees[@]/%//.}\" " <> shellQuote destination <> "/"
+         | (destination, trees) <- groups
+         , let count = T.pack (show (length trees))
+         ]
 
 -- | Nix's @derivation@ writes @allowSubstitutes = false@ as the empty
 -- string.
