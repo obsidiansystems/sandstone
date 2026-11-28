@@ -45,10 +45,9 @@ rec {
 
     ghc = pkgs.ghc.outPath;
 
-    # TODO should use ^
-    bash = "${builtins.unsafeDiscardOutputDependency pkgs.bash.drvPath}!out";
-    coreutils = "${builtins.unsafeDiscardOutputDependency pkgs.coreutils.drvPath}!out";
-    lndir = "${builtins.unsafeDiscardOutputDependency pkgs.xorg.lndir.drvPath}!out";
+    bash = "${builtins.unsafeDiscardOutputDependency pkgs.bash.drvPath}^out";
+    coreutils = "${builtins.unsafeDiscardOutputDependency pkgs.coreutils.drvPath}^out";
+    lndir = "${builtins.unsafeDiscardOutputDependency pkgs.xorg.lndir.drvPath}^out";
 
     sources = ./example;
 
