@@ -1,13 +1,13 @@
 {-# Language NamedFieldPuns #-}
 -- | Write one compile derivation per module for a set of modules that
--- are compiled with the same @ghc@ flags, such as the modules of one
+-- are compiled with the same @ghc@ calls, such as the modules of one
 -- library or executable, and one per non-Haskell source, such as a C
 -- file, that @ghc@ compiles.
 --
 -- Each derivation runs @ghc -c@ on one source file in a working
--- directory that the caller describes with 'CompileOptions', so the
--- interfaces and objects are the ones @ghc --make@ would have written
--- there with the same flags.
+-- directory that the caller describes with 'CompileOptions', once per
+-- call, so the interfaces and objects are the ones @ghc --make@ would have
+-- written there with the same flags.
 --
 -- A derivation's script doesn't grow with its inputs or flags: it gets
 -- those as arguments. Linux limits one argument to 128 KiB, and a unit
@@ -15,6 +15,8 @@
 -- than that.
 module Sandstone.CompileModules
   ( CompileOptions (..)
+  , ModuleCompileCall (..)
+  , OutputSuffixes (..)
   , WorkingDirectoryEntry (..)
   , ExternalInterface (..)
   , ModuleInputs (..)
@@ -92,9 +94,8 @@ data CompileOptions = CompileOptions
   , coreutilsPath :: SingleDerivedPath
   , lndirPath :: SingleDerivedPath
   , buildPlatform :: Text
-  -- | The flags of every @ghc -c@ call, without source files or
-  -- module names. Their context is the store objects that they name.
-  , ghcFlags :: [ContextText]
+  -- | The @ghc -c@ calls that compile each module, in order.
+  , moduleCompileCalls :: [ModuleCompileCall]
   -- | The directory that @ghc@ runs in, relative to the build
   -- directory. Flags with absolute paths name files in it.
   , workingDirectory :: Text
@@ -113,6 +114,24 @@ data CompileOptions = CompileOptions
   -- and module tree derivations. Turn it off when no substituter has
   -- them: Nix sends every substituter a request for every derivation.
   , allowSubstitutes :: Bool
+  } deriving (Eq, Ord, Show)
+
+-- | One @ghc -c@ call that compiles a module in one way, or in two with
+-- @-dynamic-too@.
+data ModuleCompileCall = ModuleCompileCall
+  { moduleCompileFlags :: [ContextText]
+  -- ^ Without the source file or module names. Their context is the store
+  -- objects that they name.
+  , moduleCompileOutputs :: [OutputSuffixes]
+  -- ^ The object and interface that the call writes for each way.
+  } deriving (Eq, Ord, Show)
+
+-- | The suffixes of the object and interface files of one way, such as
+-- @p_o@ and @p_hi@ for profiling. A boot module's files have @-boot@
+-- appended.
+data OutputSuffixes = OutputSuffixes
+  { objectSuffix :: Text
+  , interfaceSuffix :: Text
   } deriving (Eq, Ord, Show)
 
 -- | Write the compile derivation of every module in the graph, and
@@ -186,17 +205,23 @@ writeModuleDerivation log storeDir ops options sourceRoot sourcePath moduleInput
     let built ext = shellQuote (outputDirectory options <> "/" <> modulePath ext)
     let objectOutput ext = "\"$object\"/" <> shellQuote (modulePath ext)
     let interfaceOutput ext = "\"$interface\"/" <> shellQuote (modulePath ext)
-    let flagTexts = contextText <$> ghcFlags options
-    -- ghc -M ignores the suffix flags, so the module graph names o and hi
-    -- files whatever the flags say.
-    let flagSuffix flag defaultSuffix =
-          (if hsBoot module' then (<> "-boot") else id) $
-            last (defaultSuffix : [suffix | (given, suffix) <- zip flagTexts (drop 1 flagTexts), given == flag])
-    let objectExtension = flagSuffix "-osuf" "o"
-    let interfaceExtension = flagSuffix "-hisuf" "hi"
-    let dynamicObjectExtension = flagSuffix "-dynosuf" "dyn_o"
-    let dynamicInterfaceExtension = flagSuffix "-dynhisuf" "dyn_hi"
-    let dynamicToo = "-dynamic-too" `elem` flagTexts
+    let withBootSuffix = if hsBoot module' then (<> "-boot") else id
+    let copyOutputs suffixes =
+          let objectExtension = withBootSuffix (objectSuffix suffixes)
+              interfaceExtension = withBootSuffix (interfaceSuffix suffixes)
+          in
+            [ "mkdir -p \"$(dirname " <> objectOutput objectExtension <> ")\" \"$(dirname " <> interfaceOutput interfaceExtension <> ")\""
+            , "cp " <> built objectExtension <> " " <> objectOutput objectExtension
+            , "cp " <> built interfaceExtension <> " " <> interfaceOutput interfaceExtension
+            ]
+    -- Each call takes the next of the script's arguments.
+    let compileCommands call =
+          let flagCount = T.pack (show (length (moduleCompileFlags call)))
+          in
+            [ ghc <> textWithoutContext ("/bin/ghc -c " <> shellQuote relativeSource <> " \"${@:1:" <> flagCount <> "}\"")
+            , textWithoutContext ("shift " <> flagCount)
+            ]
+              <> map textWithoutContext (concatMap copyOutputs (moduleCompileOutputs call))
 
     let linkedOutputs =
           [(outputDirectory options, pathText (interfaceOf dependencyDrv)) | dependencyDrv <- dependencyDrvs]
@@ -223,29 +248,14 @@ writeModuleDerivation log storeDir ops options sourceRoot sourcePath moduleInput
             , forArgumentPairs (length entries) copyEntryCommand
             , textWithoutContext $ "mkdir -p \"$(dirname " <> shellQuote relativeSource <> ")\""
             , "cp " <> storePathText storeDir source <> " " <> textWithoutContext (shellQuote relativeSource)
-            -- The arguments that are left are the flags.
-            , ghc <> textWithoutContext ("/bin/ghc -c " <> shellQuote relativeSource <> " \"$@\"")
             ]
-            <>
-            map textWithoutContext
-              ( [ "mkdir -p \"$(dirname " <> objectOutput objectExtension <> ")\" \"$(dirname " <> interfaceOutput interfaceExtension <> ")\""
-                , "cp " <> built objectExtension <> " " <> objectOutput objectExtension
-                , "cp " <> built interfaceExtension <> " " <> interfaceOutput interfaceExtension
-                ]
-                <>
-                (if dynamicToo
-                  then
-                    [ "cp " <> built dynamicObjectExtension <> " " <> objectOutput dynamicObjectExtension
-                    , "cp " <> built dynamicInterfaceExtension <> " " <> interfaceOutput dynamicInterfaceExtension
-                    ]
-                  else [])
-              )
+            <> concatMap compileCommands (moduleCompileCalls options)
           , "compile"
           ]
           <> V.fromList
             ( concat [[textWithoutContext directory, output] | (directory, output) <- linkedOutputs]
                 <> concatMap (entryArguments storeDir) entries
-                <> ghcFlags options
+                <> concatMap moduleCompileFlags (moduleCompileCalls options)
             )
       , contextDerivationEnv = Map.fromList $
           [ ("object", textWithoutContext $ renderPlaceholder $ createPlaceholder object)
@@ -294,7 +304,7 @@ data SourceCompileCall = SourceCompileCall
 -- | Write the derivation that compiles one non-Haskell source, such as a
 -- C, C++, assembly or C-- file, with one @ghc@ call per way. Its @object@
 -- output has the objects at their paths in the working directory. Each
--- call has all of its flags, so the options' 'ghcFlags' and
+-- call has all of its flags, so the options' 'moduleCompileCalls' and
 -- 'outputDirectory' don't apply.
 writeSourceDerivation
   :: MonadFail m
