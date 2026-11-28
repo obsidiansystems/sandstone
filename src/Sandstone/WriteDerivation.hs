@@ -128,7 +128,7 @@ writeCompilationDerivation log storeDir ops ctx sourceRoot memo module' deps = d
          interfacePath = textWithoutContext $ "$interface/" <> T.intercalate "/" (NEL.toList $ moduleName module') <> "." <> interfaceExt module'
         in V.fromList
           [ "-c"
-          , intercalateContext ";" $
+          , bashBuilderScript $
             [ "set -xeu"
             , "echo $PATH"
             , "mkdir -p $(dirname " <> objectPath <> ")"
@@ -198,7 +198,7 @@ writeLinkDerivation log storeDir ops ctx memo deps = do
       , contextDerivationBuilder = bash <> "/bin/bash"
       , contextDerivationArgs = V.fromList
           [ "-c"
-          , intercalateContext ";" $
+          , bashBuilderScript $
             [ "set -xeu"
             , "echo $PATH"
             , intercalateContext " " $
@@ -237,3 +237,9 @@ bad = either (error . show) id . mkStorePathName
 -- | 'T.intercalate' for text with context
 intercalateContext :: ContextText -> [ContextText] -> ContextText
 intercalateContext separator = mconcat . intersperse separator
+
+-- | Joins a @bash -c@ builder's commands and ends them with @true@, so that
+-- bash doesn't exec the last one: an exec'd coreutils program closes the
+-- log before it exits, and Nix kills a builder whose log has ended.
+bashBuilderScript :: [ContextText] -> ContextText
+bashBuilderScript commands = intercalateContext ";" (commands <> ["true"])

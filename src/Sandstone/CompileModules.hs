@@ -54,6 +54,7 @@ import Sandstone.WriteDerivation
   , out, object, interface
   , outputsFromList
   , intercalateContext
+  , bashBuilderScript
   )
 
 -- | A directory that every compile derivation links into its working
@@ -233,7 +234,7 @@ writeModuleDerivation log storeDir ops options sourceRoot sourcePath moduleInput
       , contextDerivationBuilder = bash <> "/bin/bash"
       , contextDerivationArgs = V.fromList
           [ "-c"
-          , intercalateContext ";" $
+          , bashBuilderScript $
             [ "set -eu"
             , "mkdir -p " <> textWithoutContext (shellQuote (workingDirectory options))
             , "cd " <> textWithoutContext (shellQuote (workingDirectory options))
@@ -345,7 +346,7 @@ writeSourceDerivation storeDir ops options sourceRoot sourcePath calls = do
       , contextDerivationBuilder = bash <> "/bin/bash"
       , contextDerivationArgs = V.fromList
           [ "-c"
-          , intercalateContext ";" $
+          , bashBuilderScript $
             [ "set -eu"
             , "mkdir -p " <> textWithoutContext (shellQuote (workingDirectory options))
             , "cd " <> textWithoutContext (shellQuote (workingDirectory options))
@@ -405,7 +406,11 @@ writeOutputTreeDerivation storeDir ops options treeName outputs = do
       , contextDerivationBuilder = bash <> "/bin/bash"
       , contextDerivationArgs = V.fromList $
           [ "-c"
-          , "set -eu; mkdir -p \"$out\"; for output in \"$@\"; do cp -r --no-preserve=mode \"$output\"/. \"$out\"/; done"
+          , bashBuilderScript
+              [ "set -eu"
+              , "mkdir -p \"$out\""
+              , "for output in \"$@\"; do cp -r --no-preserve=mode \"$output\"/. \"$out\"/; done"
+              ]
           , "collect"
           ]
           <> map pathText outputs
