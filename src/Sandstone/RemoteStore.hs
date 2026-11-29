@@ -47,10 +47,10 @@ import System.Nix.Hash
 import System.Nix.Nar qualified as Nar
 import System.Nix.OutputName
 import System.Nix.StorePath
-import System.Nix.StringContext
 import System.Nix.Store.Remote
 import System.Nix.Store.Remote.MonadStore (RemoteStoreError(..))
 
+import Sandstone.StringContext
 import Sandstone.WriteDerivation (StoreOperations(..))
 
 storeDir :: StoreDir

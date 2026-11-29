@@ -23,9 +23,9 @@ import System.Nix.Hash
 import System.Nix.OutputName
 import System.Nix.Placeholder
 import System.Nix.StorePath
-import System.Nix.StringContext
 
 import Sandstone.GhcMakefile.Graph
+import Sandstone.StringContext
 
 type DrvMemo = Map Module StorePath
 

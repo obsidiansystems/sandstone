@@ -74,6 +74,7 @@ library
     Sandstone.GhcMakefile.Graph
     Sandstone.GhcMakefile.Parse
     Sandstone.RemoteStore
+    Sandstone.StringContext
     Sandstone.WriteDerivation
 
   build-depends:

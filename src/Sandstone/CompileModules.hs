@@ -45,9 +45,9 @@ import System.Nix.DerivedPath
 import System.Nix.JSON ()
 import System.Nix.Placeholder
 import System.Nix.StorePath
-import System.Nix.StringContext
 
 import Sandstone.GhcMakefile.Graph
+import Sandstone.StringContext
 import Sandstone.WriteDerivation
   ( StoreOperations(..)
   , DrvMemo
