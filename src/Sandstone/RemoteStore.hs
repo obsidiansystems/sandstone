@@ -25,6 +25,7 @@ module Sandstone.RemoteStore
 
 import Control.Monad.Except (MonadError, throwError)
 import Control.Monad.IO.Class (MonadIO)
+import Data.Bool (bool)
 import Data.Default
 import Data.HashSet (HashSet)
 import Data.HashSet qualified as HashSet
@@ -36,7 +37,9 @@ import Data.Text (Text)
 import Data.Text.Encoding qualified as T
 import Data.Text.Lazy qualified as TL
 import Data.Text.Lazy.Builder qualified as TLB
+import System.Directory (listDirectory)
 import System.Environment (lookupEnv)
+import System.FilePath (normalise, splitDirectories, (</>))
 import System.Nix.Build (BuildMode(..))
 import System.Nix.ContentAddress
 import System.Nix.Derivation
@@ -45,10 +48,12 @@ import System.Nix.Derivation.Traditional
 import System.Nix.DerivedPath
 import System.Nix.Hash
 import System.Nix.Nar qualified as Nar
+import System.Nix.Nar.Effects qualified as Nar (IsExecutable(..), isExecutable)
 import System.Nix.OutputName
 import System.Nix.StorePath
 import System.Nix.Store.Remote
 import System.Nix.Store.Remote.MonadStore (RemoteStoreError(..))
+import System.Posix.Files (getFileStatus)
 
 import Sandstone.StringContext
 import Sandstone.WriteDerivation (StoreOperations(..))
@@ -105,30 +110,50 @@ runStoreRpc connection (BuilderRpcM action) =
 remoteStoreOps :: StoreOperations BuilderRpcM
 remoteStoreOps = StoreOperations
   { insertDerivation = insertDerivationWithInputsAsReferences
-  , insertFileFromPath = \fp fileName ->
-      withValidName fileName $ \fileName' ->
-        addToStoreScanning
-          fileName'
-          (Nar.dumpPath fp)
-          ContentAddressMethod_NixArchive
-          (Some HashAlgo_SHA256)
+  , insertFileFromPath = \fp fileName -> insertScanning fileName (Nar.dumpPath fp)
+  , insertDirectoryWithListedFiles = \directory files name ->
+      insertScanning name (Nar.streamNarIO (listedFilesNarEffects directory files) directory)
   }
+  where
+    insertScanning name source =
+      withValidName name $ \validName ->
+        addToStoreScanning validName source ContentAddressMethod_NixArchive (Some HashAlgo_SHA256)
 
 -- | Like 'remoteStoreOps' but with references declared up front, since
 -- ordinary daemon connections don't offer the scanning operation.
 declaredStoreOps :: StoreOperations BuilderRpcM
 declaredStoreOps = StoreOperations
   { insertDerivation = insertDerivationWithInputsAsReferences
-  , insertFileFromPath = \fp fileName ->
-      withValidName fileName $ \fileName' ->
-        addToStore
-          fileName'
-          (Nar.dumpPath fp)
-          ContentAddressMethod_NixArchive
-          (Some HashAlgo_SHA256)
-          mempty
-          RepairMode_DontRepair
+  , insertFileFromPath = \fp fileName -> insertDeclared fileName (Nar.dumpPath fp)
+  , insertDirectoryWithListedFiles = \directory files name ->
+      insertDeclared name (Nar.streamNarIO (listedFilesNarEffects directory files) directory)
   }
+  where
+    insertDeclared name source =
+      withValidName name $ \validName ->
+        addToStore validName source ContentAddressMethod_NixArchive (Some HashAlgo_SHA256) mempty RepairMode_DontRepair
+
+-- | NAR effects for the directory with only the listed files, relative to
+-- it, and the directories on their paths. They follow symlinks, as
+-- copying the files does.
+listedFilesNarEffects :: FilePath -> [FilePath] -> Nar.NarEffects IO
+listedFilesNarEffects directory files =
+  Nar.narEffectsIO
+    { Nar.narListDir = \listedDirectory ->
+        filter (\entry -> (listedDirectory </> entry) `Set.member` listedPaths)
+          <$> listDirectory listedDirectory
+    , Nar.narIsSymLink = \_ -> pure False
+    , Nar.narIsExec = fmap (bool Nar.NonExecutable Nar.Executable . Nar.isExecutable) . getFileStatus
+    }
+  where
+    -- streamNarIO joins the entries to the directory with </>, so these
+    -- are joined the same way.
+    listedPaths = Set.fromList
+      [ foldl (</>) directory (take depth components)
+      | file <- files
+      , let components = splitDirectories (normalise file)
+      , depth <- [1 .. length components]
+      ]
 
 -- | The derivation with the inputs of its context. A derivation with
 -- its whole closure as context would need the store to list that

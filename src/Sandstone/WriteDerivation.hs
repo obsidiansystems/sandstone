@@ -34,6 +34,9 @@ type DrvMemo = Map Module StorePath
 data StoreOperations m = StoreOperations
   { insertDerivation :: ContextDerivation DerivationOutputs -> m (Either InvalidPathError StorePath)
   , insertFileFromPath :: FilePath -> Text -> m (Either InvalidPathError StorePath)
+    -- | A directory with only the listed files, relative to it, as copies
+    -- of those files would give it: symlinks are followed.
+  , insertDirectoryWithListedFiles :: FilePath -> [FilePath] -> Text -> m (Either InvalidPathError StorePath)
   }
 
 data PathCtx = PathCtx
