@@ -72,7 +72,7 @@ out=$(./result/bin/nix build -f . dyn-drvs-test-res \
 ## Repository layout
 
 - [`src/Sandstone/`](./src/Sandstone): the library. Makefile parsing and the module graph (`GhcMakefile`), derivation generation (`WriteDerivation`), the daemon protocol backend (`RemoteStore`), and accumulating errors (`Error`).
-- [`src-bin/`](./src-bin): two demos. `demo-ca` drives a build from the outside against a local store; `demo-dyn-drv` runs inside a Nix build and is the body of the dynamic derivation.
+- [`src-bin/`](./src-bin): the executables. `demo-ca` is a demo that drives a build from the outside against a local store. `ghc-dyn-drv` and `cabal-dyn-drv` run inside a Nix build as the body of a dynamic derivation. `ghc-dyn-drv` takes a plain GHC source tree, and `cabal-dyn-drv` takes a Cabal package.
 - [`example/`](./example): a small Haskell project used as a build fixture (nested modules and an `hs-boot` cycle included).
 - [`dep/`](./dep): pinned dependencies as [nix-thunk](https://github.com/obsidiansystems/nix-thunk) thunks (`nixpkgs`, `nix`, and the `hnix-store` fork).
 - [`default.nix`](./default.nix) / [`release.nix`](./release.nix): Nix entry points and the `dyn-drvs-test` wiring.

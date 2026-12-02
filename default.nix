@@ -48,7 +48,7 @@ rec {
     name = "link.drv";
     system = pkgs.stdenv.hostPlatform.system;
 
-    builder = "${haskellPackages.sandstone}/bin/demo-dyn-drv";
+    builder = "${haskellPackages.sandstone}/bin/ghc-dyn-drv";
 
     ghc = pkgs.ghc.outPath;
 
