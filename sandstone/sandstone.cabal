@@ -1,0 +1,135 @@
+cabal-version:      3.0
+name:               sandstone
+version:            0.1.0.0
+-- synopsis:
+-- description:
+license:            BSD-3-Clause
+license-file:       LICENSE
+author:             John Ericson, Luigy Leon
+maintainer:         maintainer@obsidian.system
+-- copyright:
+category:           Development
+build-type:         Simple
+extra-doc-files:    CHANGELOG.md
+-- extra-source-files:
+
+common common
+  ghc-options: -Wall -Wunused-packages
+
+  default-extensions:
+    AllowAmbiguousTypes
+    BangPatterns
+    ConstraintKinds
+    DataKinds
+    DefaultSignatures
+    DeriveDataTypeable
+    DeriveFoldable
+    DeriveFunctor
+    DeriveGeneric
+    DeriveTraversable
+    DerivingStrategies
+    EmptyCase
+    EmptyDataDecls
+    FlexibleContexts
+    FlexibleInstances
+    FunctionalDependencies
+    GADTs
+    GeneralizedNewtypeDeriving
+    ImportQualifiedPost
+    InstanceSigs
+    KindSignatures
+    KindSignatures
+    LambdaCase
+    MultiParamTypeClasses
+    MultiWayIf
+    NumericUnderscores
+    OverloadedStrings
+    PartialTypeSignatures
+    PatternGuards
+    PatternSynonyms
+    PolyKinds
+    QuantifiedConstraints
+    QuasiQuotes
+    RankNTypes
+    RecursiveDo
+    ScopedTypeVariables
+    StandaloneDeriving
+    TemplateHaskell
+    TypeApplications
+    TypeFamilies
+    TypeOperators
+    UndecidableInstances
+    ViewPatterns
+
+  -- other-extensions:
+
+library
+  import:           common
+
+  hs-source-dirs: src
+
+  exposed-modules:
+    Sandstone.CompileModules
+    Sandstone.Error
+    Sandstone.GhcMakefile.Graph
+    Sandstone.GhcMakefile.Parse
+    Sandstone.RemoteStore
+    Sandstone.StringContext
+    Sandstone.WriteDerivation
+
+  build-depends:
+    base,
+    containers,
+    crypton,
+    data-default,
+    dependent-sum,
+    directory,
+    filepath,
+    hnix-store-aterm,
+    hnix-store-core,
+    hnix-store-json,
+    hnix-store-nar,
+    hnix-store-remote,
+    mtl,
+    text,
+    transformers,
+    unix,
+    unordered-containers,
+    validation,
+    vector,
+
+executable demo-ca
+  import:           common
+
+  main-is:          demo-ca.hs
+
+  build-depends:
+    base,
+    directory,
+    hnix-store-core,
+    process,
+    sandstone,
+    text,
+    validation,
+
+  hs-source-dirs: src-bin
+
+  default-language: Haskell2010
+
+executable ghc-dyn-drv
+  import:           common
+
+  main-is:          ghc-dyn-drv.hs
+
+  build-depends:
+    base,
+    directory,
+    hnix-store-core,
+    sandstone,
+    text,
+    validation,
+    process,
+
+  hs-source-dirs: src-bin
+
+  default-language: Haskell2010

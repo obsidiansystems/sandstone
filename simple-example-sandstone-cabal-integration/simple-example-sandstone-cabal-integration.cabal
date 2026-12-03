@@ -1,5 +1,5 @@
 cabal-version:      3.0
-name:               sandstone
+name:               simple-example-sandstone-cabal-integration
 version:            0.1.0.0
 -- synopsis:
 -- description:
@@ -10,7 +10,6 @@ maintainer:         maintainer@obsidian.system
 -- copyright:
 category:           Development
 build-type:         Simple
-extra-doc-files:    CHANGELOG.md
 -- extra-source-files:
 
 common common
@@ -69,66 +68,36 @@ library
   hs-source-dirs: src
 
   exposed-modules:
-    Sandstone.CompileModules
-    Sandstone.Error
-    Sandstone.GhcMakefile.Graph
-    Sandstone.GhcMakefile.Parse
-    Sandstone.RemoteStore
-    Sandstone.StringContext
-    Sandstone.WriteDerivation
+    Sandstone.Cabal
 
   build-depends:
     base,
     containers,
-    crypton,
-    data-default,
-    dependent-sum,
-    directory,
-    filepath,
-    hnix-store-aterm,
     hnix-store-core,
     hnix-store-json,
-    hnix-store-nar,
-    hnix-store-remote,
-    mtl,
+    sandstone,
     text,
     transformers,
-    unix,
-    unordered-containers,
-    validation,
     vector,
 
-executable demo-ca
+executable cabal-dyn-drv
   import:           common
 
-  main-is:          demo-ca.hs
+  main-is:          cabal-dyn-drv.hs
 
   build-depends:
     base,
+    bytestring,
+    Cabal,
+    containers,
     directory,
+    filepath,
     hnix-store-core,
     process,
     sandstone,
+    simple-example-sandstone-cabal-integration,
     text,
     validation,
-
-  hs-source-dirs: src-bin
-
-  default-language: Haskell2010
-
-executable demo-dyn-drv
-  import:           common
-
-  main-is:          demo-dyn-drv.hs
-
-  build-depends:
-    base,
-    directory,
-    hnix-store-core,
-    sandstone,
-    text,
-    validation,
-    process,
 
   hs-source-dirs: src-bin
 

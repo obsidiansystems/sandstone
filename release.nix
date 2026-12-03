@@ -17,7 +17,7 @@ lib.genAttrs
       };
     in
     {
-      inherit (proj.haskellPackages) sandstone;
+      inherit (proj.haskellPackages) sandstone simple-example-sandstone-cabal-integration;
       inherit (proj) nix;
     }
   )

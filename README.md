@@ -41,7 +41,7 @@ The pipeline, from a source tree to a linked binary:
    - one **link derivation** that combines the object files into the final executable.
 4. Hand the derivation graph to Nix, which builds and caches it.
 
-`hs-boot` files, mutually-recursive modules, and nested module hierarchies are all handled. See [`example/`](./example) for a small project that exercises each case.
+`hs-boot` files, mutually-recursive modules, and nested module hierarchies are all handled. See [`example/sandstone/`](./example/sandstone) for a small project that exercises each case.
 
 ## Requirements
 
@@ -52,7 +52,7 @@ Sandstone needs Nix 2.36 or later, with the `ca-derivations` and `dynamic-deriva
 Compile the bundled example project module-by-module:
 
 ```bash
-# 1. Compile and link example/ through Sandstone, into an alternate store at /tmp/sand.
+# 1. Compile and link example/sandstone/ through Sandstone, into an alternate store at /tmp/sand.
 out=$(nix build -f . dyn-drvs-test-res \
   --store /tmp/sand \
   --substituters https://cache.nixos.org \
@@ -64,14 +64,15 @@ out=$(nix build -f . dyn-drvs-test-res \
 /tmp/sand"$out"
 ```
 
-`dyn-drvs-test-res` (defined in [`default.nix`](./default.nix)) runs Sandstone *inside* a Nix build under `builder-rpc-v0`: it generates the per-module derivation graph for `example/`, adds it to the store over the daemon protocol, and registers it as the build's output, which Nix then builds into a runnable executable.
+`dyn-drvs-test-res` (defined in [`default.nix`](./default.nix)) runs Sandstone *inside* a Nix build under `builder-rpc-v0`: it generates the per-module derivation graph for `example/sandstone/`, adds it to the store over the daemon protocol, and registers it as the build's output, which Nix then builds into a runnable executable.
 
 ## Repository layout
 
-- [`src/Sandstone/`](./src/Sandstone): the library. Makefile parsing and the module graph (`GhcMakefile`), derivation generation (`WriteDerivation`), the daemon protocol backend (`RemoteStore`), and accumulating errors (`Error`).
-- [`src-bin/`](./src-bin): two demos. `demo-ca` drives a build from the outside against a local store; `demo-dyn-drv` runs inside a Nix build and is the body of the dynamic derivation.
-- [`example/`](./example): a small Haskell project used as a build fixture (nested modules and an `hs-boot` cycle included).
-- [`dep/`](./dep): pinned dependencies as [nix-thunk](https://github.com/obsidiansystems/nix-thunk) thunks (`nixpkgs` and `hnix-store`).
+- [`sandstone/src/Sandstone/`](./sandstone/src/Sandstone): the library. Makefile parsing and the module graph (`GhcMakefile`), derivation generation (`WriteDerivation`), the daemon protocol backend (`RemoteStore`), and accumulating errors (`Error`).
+- [`sandstone/src-bin/`](./sandstone/src-bin): the executables. `demo-ca` is a demo that drives a build from the outside against a local store. `ghc-dyn-drv` runs inside a Nix build as the body of a dynamic derivation. It takes a plain GHC source tree.
+- [`simple-example-sandstone-cabal-integration/`](./simple-example-sandstone-cabal-integration): a deliberately simple example Cabal integration (a more comprehensive one lives elsewhere), with `Sandstone.Cabal` and the `cabal-dyn-drv` executable, which runs inside a Nix build as the body of a dynamic derivation and takes a Cabal package. Its fixture is [`example/simple-example-sandstone-cabal-integration/`](./example/simple-example-sandstone-cabal-integration).
+- [`example/`](./example): build fixtures, one directory per package. [`example/sandstone/`](./example/sandstone) is a small Haskell project for `ghc-dyn-drv` (nested modules and an `hs-boot` cycle included).
+- [`dep/`](./dep): pinned dependencies as [nix-thunk](https://github.com/obsidiansystems/nix-thunk) thunks (`nixpkgs` and the `hnix-store` fork).
 - [`default.nix`](./default.nix) / [`release.nix`](./release.nix): Nix entry points and the `dyn-drvs-test` wiring.
 
 ## About Obsidian Systems
