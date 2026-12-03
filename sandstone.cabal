@@ -69,24 +69,28 @@ library
   hs-source-dirs: src
 
   exposed-modules:
+    Sandstone.Cabal
     Sandstone.Error
     Sandstone.GhcMakefile.Graph
     Sandstone.GhcMakefile.Parse
-    Sandstone.NixCLI
+    Sandstone.RemoteStore
     Sandstone.WriteDerivation
 
   build-depends:
-    aeson,
-    base ^>=4.18.2.1,
-    bytestring,
+    base,
     containers,
     data-default,
     dependent-sum,
+    hnix-store-aterm,
     hnix-store-core,
     hnix-store-json,
-    process,
+    hnix-store-nar,
+    hnix-store-remote,
+    mtl,
+    network,
     text,
     transformers,
+    unordered-containers,
     validation,
     vector,
 
@@ -99,6 +103,7 @@ executable demo-ca
     base,
     directory,
     hnix-store-core,
+    process,
     sandstone,
     text,
     validation,
@@ -107,10 +112,10 @@ executable demo-ca
 
   default-language: Haskell2010
 
-executable demo-dyn-drv
+executable ghc-dyn-drv
   import:           common
 
-  main-is:          demo-dyn-drv.hs
+  main-is:          ghc-dyn-drv.hs
 
   build-depends:
     base,
@@ -120,6 +125,28 @@ executable demo-dyn-drv
     text,
     validation,
     process,
+
+  hs-source-dirs: src-bin
+
+  default-language: Haskell2010
+
+executable cabal-dyn-drv
+  import:           common
+
+  main-is:          cabal-dyn-drv.hs
+
+  build-depends:
+    base,
+    bytestring,
+    Cabal,
+    containers,
+    directory,
+    filepath,
+    hnix-store-core,
+    process,
+    sandstone,
+    text,
+    validation,
 
   hs-source-dirs: src-bin
 

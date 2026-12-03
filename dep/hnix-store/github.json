@@ -1,8 +1,9 @@
 {
-  "owner": "obsidiansystems",
+  "owner": "haskell-nix",
   "repo": "hnix-store",
-  "branch": "derivation-work",
+  "branch": "master",
+  "fetchSubmodules": true,
   "private": false,
-  "rev": "7a4aef8c8e548cc9cc7908b39491f36ee75bc89f",
-  "sha256": "1zjvcmf8f8hzc2d8l5d59izdc1gx8l9ijab01ikmi3y2sg8ldlqv"
+  "rev": "bf2be1ffa025743e7948f69946a2448ddad32595",
+  "sha256": "0vw7ic40rgmcih9yb1a7gwwm2ds6fp8hmskp7jyrpfy8kvr837d7"
 }

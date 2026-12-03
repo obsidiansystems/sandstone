@@ -2,6 +2,6 @@
   "owner": "nixos",
   "repo": "nix",
   "private": false,
-  "rev": "b4bea57667eb5413dbc808dd11c10106ef91c770",
-  "sha256": "1s1f4pxmkb7p53kfvmy2j0d9505vi2aqbm2fknzjk608hsqkq83w"
+  "rev": "d50ab02ab343b2e15d58fc6a276277aabf42fe49",
+  "sha256": "1pfngqv7jw4vgldcglrx59vwajiz810qqqcds6qbin6n6f5gl1f6"
 }
