@@ -26,13 +26,26 @@ rec {
         sandstone = self.callCabal2nix
           "sandstone"
           (lib.fileset.toSource {
-            root = ./.;
+            root = ./sandstone;
             fileset = lib.fileset.unions [
-              ./CHANGELOG.md
-              ./LICENSE
-              ./sandstone.cabal
-              ./src
-              ./src-bin
+              ./sandstone/CHANGELOG.md
+              ./sandstone/LICENSE
+              ./sandstone/sandstone.cabal
+              ./sandstone/src
+              ./sandstone/src-bin
+            ];
+          })
+          {};
+
+        simple-example-sandstone-cabal-integration = self.callCabal2nix
+          "simple-example-sandstone-cabal-integration"
+          (lib.fileset.toSource {
+            root = ./simple-example-sandstone-cabal-integration;
+            fileset = lib.fileset.unions [
+              ./simple-example-sandstone-cabal-integration/LICENSE
+              ./simple-example-sandstone-cabal-integration/simple-example-sandstone-cabal-integration.cabal
+              ./simple-example-sandstone-cabal-integration/src
+              ./simple-example-sandstone-cabal-integration/src-bin
             ];
           })
           {};
@@ -57,7 +70,7 @@ rec {
     coreutils = "${builtins.unsafeDiscardOutputDependency pkgs.coreutils.drvPath}!out";
     lndir = "${builtins.unsafeDiscardOutputDependency pkgs.xorg.lndir.drvPath}!out";
 
-    sources = ./example;
+    sources = ./example/sandstone;
 
     requiredSystemFeatures = [ "builder-rpc-v0" ];
 
@@ -84,7 +97,7 @@ rec {
     name = "mylib-0.1-intermediates.drv";
     system = pkgs.stdenv.hostPlatform.system;
 
-    builder = "${haskellPackages.sandstone}/bin/cabal-dyn-drv";
+    builder = "${haskellPackages.simple-example-sandstone-cabal-integration}/bin/cabal-dyn-drv";
 
     PATH = "${pkgs.coreutils}/bin";
 
@@ -95,7 +108,7 @@ rec {
     coreutils = "${builtins.unsafeDiscardOutputDependency pkgs.coreutils.drvPath}!out";
     lndir = "${builtins.unsafeDiscardOutputDependency pkgs.xorg.lndir.drvPath}!out";
 
-    sources = ./example-cabal;
+    sources = ./example/simple-example-sandstone-cabal-integration;
     intermediatesSubdir = "share/haskell/${pkgs.ghc.version}/mylib-0.1/dist";
     # Must produce the same ghc flags as the resume derivation's configure.
     planConfigureFlags =
@@ -112,7 +125,7 @@ rec {
   cabal-dyn-drvs-test = haskellPackages.mkDerivation {
     pname = "mylib";
     version = "0.1";
-    src = ./example-cabal;
+    src = ./example/simple-example-sandstone-cabal-integration;
     license = lib.licenses.bsd3;
     doCheck = false;
     doHaddock = false;
