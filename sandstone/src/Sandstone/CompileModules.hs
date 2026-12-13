@@ -242,8 +242,11 @@ writeModuleDerivation log storeDir ops options sourceRoot sourcePath moduleInput
             ]
             <> linkTreesCommands linkedTrees
             <>
+            -- A copy, not a link: a splice that canonicalizes its
+            -- loc_filename, such as file-embed's makeRelativeToProject,
+            -- would follow a link out of the package's directory.
             [ textWithoutContext $ "mkdir -p \"$(dirname " <> shellQuote relativeSource <> ")\""
-            , "ln -sfn " <> storePathText storeDir source <> " " <> textWithoutContext (shellQuote relativeSource)
+            , "cp --remove-destination " <> storePathText storeDir source <> " " <> textWithoutContext (shellQuote relativeSource)
             ]
             <> concatMap compileCommands (moduleCompileCalls options)
           , "compile"
