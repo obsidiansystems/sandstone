@@ -69,26 +69,31 @@ library
   hs-source-dirs: src
 
   exposed-modules:
+    Sandstone.CompileModules
     Sandstone.Error
     Sandstone.GhcMakefile.Graph
     Sandstone.GhcMakefile.Parse
     Sandstone.RemoteStore
+    Sandstone.StringContext
     Sandstone.WriteDerivation
 
   build-depends:
     base,
     containers,
+    crypton,
     data-default,
     dependent-sum,
+    directory,
+    filepath,
     hnix-store-aterm,
     hnix-store-core,
     hnix-store-json,
     hnix-store-nar,
     hnix-store-remote,
     mtl,
-    network,
     text,
     transformers,
+    unix,
     unordered-containers,
     validation,
     vector,

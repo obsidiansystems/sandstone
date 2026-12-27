@@ -1,9 +1,9 @@
 {
-  "owner": "haskell-nix",
+  "owner": "parenthetical",
   "repo": "hnix-store",
-  "branch": "master",
-  "fetchSubmodules": true,
+  "branch": "cabal-sandstone-to-upstream",
   "private": false,
-  "rev": "bf2be1ffa025743e7948f69946a2448ddad32595",
-  "sha256": "0vw7ic40rgmcih9yb1a7gwwm2ds6fp8hmskp7jyrpfy8kvr837d7"
+  "fetchSubmodules": true,
+  "rev": "63ecf29818e431961101aca3f493d732b0ad7233",
+  "sha256": "00pak8bw1ipb6jjbkbrrk2zb4h70aapsxwsdigyrbdazqx1vqh43"
 }

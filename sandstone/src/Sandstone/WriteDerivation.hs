@@ -7,6 +7,7 @@ import Control.Monad.Trans.State
 import Control.Monad.Trans.Class
 import Data.Dependent.Sum
 import Data.Graph
+import Data.List (intersperse)
 import Data.Map (Map)
 import Data.Map qualified as Map
 import Data.Some
@@ -24,12 +25,18 @@ import System.Nix.Placeholder
 import System.Nix.StorePath
 
 import Sandstone.GhcMakefile.Graph
+import Sandstone.StringContext
 
 type DrvMemo = Map Module StorePath
 
+-- | Adding derivations and files to the store. A derivation gets its
+-- inputs from the context of its text.
 data StoreOperations m = StoreOperations
-  { insertDerivation :: Derivation -> m (Either InvalidPathError StorePath)
+  { insertDerivation :: ContextDerivation DerivationOutputs -> m (Either InvalidPathError StorePath)
   , insertFileFromPath :: FilePath -> Text -> m (Either InvalidPathError StorePath)
+    -- | A directory with only the listed files, relative to it, as copies
+    -- of those files would give it: symlinks are followed.
+  , insertDirectoryWithListedFiles :: FilePath -> [FilePath] -> Text -> m (Either InvalidPathError StorePath)
   }
 
 data PathCtx = PathCtx
@@ -107,30 +114,24 @@ writeCompilationDerivation log storeDir ops ctx sourceRoot memo module' deps = d
     log "DEPS <=="
 
 
-    let ghcPlaceholder = pathOrPlaceholderFromSingleDerivedPath storeDir (ghcPath ctx)
-    let bashPlaceholder = pathOrPlaceholderFromSingleDerivedPath storeDir (bashPath ctx)
-    let coreutilsPlaceholder = pathOrPlaceholderFromSingleDerivedPath storeDir (coreutilsPath ctx)
-    let lndirPlaceholder = pathOrPlaceholderFromSingleDerivedPath storeDir (lndirPath ctx)
+    let pathText = derivedPathText storeDir
+    let ghc = pathText (ghcPath ctx)
+    let bash = pathText (bashPath ctx)
+    let coreutils = pathText (coreutilsPath ctx)
+    let lndir = pathText (lndirPath ctx)
+    let interfaceOf drvPath = SingleDerivedPath_Built (SingleDerivedPath_Opaque drvPath) interface
 
-    Right result2 <- insertDerivation ops $ Derivation
-      { name = bad $ "compile-" <> T.intercalate "." (NEL.toList $ moduleName module')
-      , outputs = outputsFromList [object, interface]
-      , inputs = foldMap
-          derivationInputsFromSingleDerivedPath
-          $ SingleDerivedPath_Opaque source
-          : ghcPath ctx
-          : bashPath ctx
-          : coreutilsPath ctx
-          : lndirPath ctx
-          : (flip SingleDerivedPath_Built interface . SingleDerivedPath_Opaque <$> deps')
-      , platform = "x86_64-linux"
-      , builder = bashPlaceholder <> "/bin/bash"
-      , args = let
-         objectPath = "$object/" <> T.intercalate "/" (NEL.toList $ moduleName module') <> "." <> objectExt module'
-         interfacePath = "$interface/" <> T.intercalate "/" (NEL.toList $ moduleName module') <> "." <> interfaceExt module'
+    Right result2 <- insertDerivation ops $ ContextDerivation
+      { contextDerivationName = bad $ "compile-" <> T.intercalate "." (NEL.toList $ moduleName module')
+      , contextDerivationOutputs = outputsFromList [object, interface]
+      , contextDerivationPlatform = "x86_64-linux"
+      , contextDerivationBuilder = bash <> "/bin/bash"
+      , contextDerivationArgs = let
+         objectPath = textWithoutContext $ "$object/" <> T.intercalate "/" (NEL.toList $ moduleName module') <> "." <> objectExt module'
+         interfacePath = textWithoutContext $ "$interface/" <> T.intercalate "/" (NEL.toList $ moduleName module') <> "." <> interfaceExt module'
         in V.fromList
           [ "-c"
-          , T.intercalate ";" $
+          , bashBuilderScript $
             [ "set -xeu"
             , "echo $PATH"
             , "mkdir -p $(dirname " <> objectPath <> ")"
@@ -138,28 +139,27 @@ writeCompilationDerivation log storeDir ops ctx sourceRoot memo module' deps = d
             ]
             <>
             fmap
-              (\d -> T.unwords
-                [ lndirPlaceholder <> "/bin/lndir"
-                , pathOrPlaceholderFromSingleDerivedPath storeDir
-                    $ SingleDerivedPath_Built (SingleDerivedPath_Opaque d) interface
+              (\d -> intercalateContext " "
+                [ lndir <> "/bin/lndir"
+                , pathText (interfaceOf d)
                 , "$interface"
                 ])
               deps'
             <>
-            [ T.unwords $
-              [ ghcPlaceholder <> "/bin/ghc"
+            [ intercalateContext " " $
+              [ ghc <> "/bin/ghc"
               , "-c"
-              , storePathToText storeDir source
+              , storePathText storeDir source
               , "-o", objectPath
               , "-ohi", interfacePath
               , "-hidir $interface"
               ]
             ]
           ]
-      , env = Map.fromList
-          [ ("object", renderPlaceholder $ createPlaceholder object)
-          , ("interface", renderPlaceholder $ createPlaceholder interface)
-          , ("PATH", coreutilsPlaceholder <> "/bin")
+      , contextDerivationEnv = Map.fromList
+          [ ("object", textWithoutContext $ renderPlaceholder $ createPlaceholder object)
+          , ("interface", textWithoutContext $ renderPlaceholder $ createPlaceholder interface)
+          , ("PATH", coreutils <> "/bin")
           ]
       }
     print' result2
@@ -189,31 +189,27 @@ writeLinkDerivation log storeDir ops ctx memo deps = do
     log "DEPS <=="
 
 
-    let ghcPlaceholder = pathOrPlaceholderFromSingleDerivedPath storeDir (ghcPath ctx)
-    let bashPlaceholder = pathOrPlaceholderFromSingleDerivedPath storeDir (bashPath ctx)
-    let coreutilsPlaceholder = pathOrPlaceholderFromSingleDerivedPath storeDir (coreutilsPath ctx)
+    let pathText = derivedPathText storeDir
+    let ghc = pathText (ghcPath ctx)
+    let bash = pathText (bashPath ctx)
+    let coreutils = pathText (coreutilsPath ctx)
 
-    Right result2 <- insertDerivation ops $ Derivation
-      { name = bad $ "link"
-      , outputs = outputsFromList [out]
-      , inputs = foldMap
-          derivationInputsFromSingleDerivedPath
-          $ ghcPath ctx
-          : bashPath ctx
-          : coreutilsPath ctx
-          : (flip SingleDerivedPath_Built object . SingleDerivedPath_Opaque <$> deps')
-      , platform = "x86_64-linux"
-      , builder = bashPlaceholder <> "/bin/bash"
-      , args = V.fromList
+    Right result2 <- insertDerivation ops $ ContextDerivation
+      { contextDerivationName = bad $ "link"
+      , contextDerivationOutputs = outputsFromList [out]
+      , contextDerivationPlatform = "x86_64-linux"
+      , contextDerivationBuilder = bash <> "/bin/bash"
+      , contextDerivationArgs = V.fromList
           [ "-c"
-          , T.intercalate ";" $
+          , bashBuilderScript $
             [ "set -xeu"
             , "echo $PATH"
-            , T.unwords $
-              [ ghcPlaceholder <> "/bin/ghc"
+            , intercalateContext " " $
+              [ ghc <> "/bin/ghc"
               , "-o", "$out"
               ]
-              <> [ renderDownstreamPlaceholder (downstreamPlaceholderFromSingleDerivedPathBuilt (SingleDerivedPath_Opaque d) object) <> "/" <> T.intercalate "/" (NEL.toList $ moduleName dep) <> "." <> objectExt dep
+              <> [ pathText (SingleDerivedPath_Built (SingleDerivedPath_Opaque d) object)
+                     <> textWithoutContext ("/" <> T.intercalate "/" (NEL.toList $ moduleName dep) <> "." <> objectExt dep)
                  | dep <- deps
                  -- Skip .o-boot files, which are empty
                  , not $ hsBoot dep
@@ -221,9 +217,9 @@ writeLinkDerivation log storeDir ops ctx memo deps = do
                  ]
             ]
           ]
-      , env = Map.fromList
-          [ ("out", renderPlaceholder $ createPlaceholder out)
-          , ("PATH", coreutilsPlaceholder <> "/bin")
+      , contextDerivationEnv = Map.fromList
+          [ ("out", textWithoutContext $ renderPlaceholder $ createPlaceholder out)
+          , ("PATH", coreutils <> "/bin")
           ]
       }
     print' result2
@@ -240,3 +236,13 @@ outputsFromList outputs = DerivationType_ContentAddressing :=> (Map.fromList $ (
 
 bad :: Text -> StorePathName
 bad = either (error . show) id . mkStorePathName
+
+-- | 'T.intercalate' for text with context
+intercalateContext :: ContextText -> [ContextText] -> ContextText
+intercalateContext separator = mconcat . intersperse separator
+
+-- | Joins a @bash -c@ builder's commands and ends them with @true@, so that
+-- bash doesn't exec the last one: an exec'd coreutils program closes the
+-- log before it exits, and Nix kills a builder whose log has ended.
+bashBuilderScript :: [ContextText] -> ContextText
+bashBuilderScript commands = intercalateContext ";" (commands <> ["true"])

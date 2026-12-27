@@ -99,7 +99,8 @@ main = do
        , lndirPath = SingleDerivedPath_Built (SingleDerivedPath_Opaque lndirPath) out
        }
 
-  res <- withStoreDaemon $ runStoreRpc daemonSocket $ do
+  connection <- daemonConnection (Just daemonSocket)
+  res <- withStoreDaemon $ runStoreRpc connection $ do
     finalDrv <- writeBothDerivations (liftIO . T.putStrLn) storeDir declaredStoreOps ctx sources graph lookupVertex
     realiseDerivation finalDrv
     pure finalDrv

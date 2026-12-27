@@ -54,8 +54,8 @@ main = do
        , lndirPath = lndirPath
        }
 
-  socketPath <- builderSocketPath
-  res <- runBuilderRpc socketPath $ do
+  connection <- builderStoreConnection
+  res <- runBuilderRpc connection $ do
     finalDrv <- writeBothDerivations (liftIO . T.putStrLn) storeDir remoteStoreOps ctx sources graph lookupVertex
     registerOutput finalDrv out
     pure finalDrv

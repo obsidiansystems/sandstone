@@ -10,14 +10,7 @@
 rec {
   inherit (pkgs) lib;
 
-  pkgs = pkgsFunc (
-    {
-      overlays = [
-        (import ./dep/nix).overlays.default
-      ];
-    }
-    // nixpkgsArgs
-  );
+  pkgs = pkgsFunc nixpkgsArgs;
 
   haskellPackages = pkgs.haskellPackages.override {
     overrides = lib.composeExtensions
@@ -65,10 +58,9 @@ rec {
 
     ghc = pkgs.ghc.outPath;
 
-    # TODO should use ^
-    bash = "${builtins.unsafeDiscardOutputDependency pkgs.bash.drvPath}!out";
-    coreutils = "${builtins.unsafeDiscardOutputDependency pkgs.coreutils.drvPath}!out";
-    lndir = "${builtins.unsafeDiscardOutputDependency pkgs.xorg.lndir.drvPath}!out";
+    bash = "${builtins.unsafeDiscardOutputDependency pkgs.bash.drvPath}^out";
+    coreutils = "${builtins.unsafeDiscardOutputDependency pkgs.coreutils.drvPath}^out";
+    lndir = "${builtins.unsafeDiscardOutputDependency pkgs.xorg.lndir.drvPath}^out";
 
     sources = ./example/sandstone;
 
@@ -133,7 +125,4 @@ rec {
     previousIntermediates = builtins.outputOf cabal-dyn-drvs-plan.outPath "out";
   };
 
-  # Until a version of Nix is shipped with dynamic derivations working,
-  # we'll take a version from master.
-  nix = pkgs.nix;
 }

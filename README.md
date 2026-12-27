@@ -45,25 +45,22 @@ The pipeline, from a source tree to a linked binary:
 
 ## Requirements
 
-Sandstone needs a build of Nix with the `ca-derivations` and `dynamic-derivations` experimental features enabled, plus the `builder-rpc-v0` system feature. The repository pins a suitable Nix ([`dep/nix`](./dep/nix)) and the `hnix-store` fork it builds against ([`dep/hnix-store`](./dep/hnix-store)), so you do not have to assemble them yourself.
+Sandstone needs Nix 2.36 or later, with the `ca-derivations` and `dynamic-derivations` experimental features enabled and the `builder-rpc-v0` system feature. The repository pins the `hnix-store` it builds against ([`dep/hnix-store`](./dep/hnix-store)).
 
 ## Trying it out
 
-Build the pinned Nix, then compile the bundled example project module-by-module:
+Compile the bundled example project module-by-module:
 
 ```bash
-# 1. Build the pinned Nix that supports dynamic derivations.
-nix-build -A nix
-
-# 2. Compile and link example/sandstone/ through Sandstone, into an alternate store at /tmp/sand.
-out=$(./result/bin/nix build -f . dyn-drvs-test-res \
+# 1. Compile and link example/sandstone/ through Sandstone, into an alternate store at /tmp/sand.
+out=$(nix build -f . dyn-drvs-test-res \
   --store /tmp/sand \
   --substituters https://cache.nixos.org \
   --extra-experimental-features 'ca-derivations dynamic-derivations' \
   --extra-system-features builder-rpc-v0 \
   -L -v --print-out-paths)
 
-# 3. The build used the /tmp/sand store, so prefix it to run the resulting binary.
+# 2. The build used the /tmp/sand store, so prefix it to run the resulting binary.
 /tmp/sand"$out"
 ```
 
@@ -75,7 +72,7 @@ out=$(./result/bin/nix build -f . dyn-drvs-test-res \
 - [`sandstone/src-bin/`](./sandstone/src-bin): the executables. `demo-ca` is a demo that drives a build from the outside against a local store. `ghc-dyn-drv` runs inside a Nix build as the body of a dynamic derivation. It takes a plain GHC source tree.
 - [`simple-example-sandstone-cabal-integration/`](./simple-example-sandstone-cabal-integration): a deliberately simple example Cabal integration (a more comprehensive one lives elsewhere), with `Sandstone.Cabal` and the `cabal-dyn-drv` executable, which runs inside a Nix build as the body of a dynamic derivation and takes a Cabal package. Its fixture is [`example/simple-example-sandstone-cabal-integration/`](./example/simple-example-sandstone-cabal-integration).
 - [`example/`](./example): build fixtures, one directory per package. [`example/sandstone/`](./example/sandstone) is a small Haskell project for `ghc-dyn-drv` (nested modules and an `hs-boot` cycle included).
-- [`dep/`](./dep): pinned dependencies as [nix-thunk](https://github.com/obsidiansystems/nix-thunk) thunks (`nixpkgs`, `nix`, and the `hnix-store` fork).
+- [`dep/`](./dep): pinned dependencies as [nix-thunk](https://github.com/obsidiansystems/nix-thunk) thunks (`nixpkgs` and the `hnix-store` fork).
 - [`default.nix`](./default.nix) / [`release.nix`](./release.nix): Nix entry points and the `dyn-drvs-test` wiring.
 
 ## About Obsidian Systems
