@@ -83,14 +83,14 @@ builderStoreConnection :: IO StoreConnection
 builderStoreConnection =
   lookupEnv "NIX_REMOTE" >>= \case
     Nothing -> fail "NIX_REMOTE isn't set, so the derivation doesn't have the builder-rpc-v0 system feature"
-    Just _ -> storeConnectionFromEnvironment >>= either fail pure
+    Just _ -> storeConnectionFromEnvironment >>= either (fail . show) pure
 
 -- | The daemon socket at the given path, or else the daemon that
 -- @NIX_REMOTE@ names.
 daemonConnection :: Maybe FilePath -> IO StoreConnection
 daemonConnection =
   maybe
-    (storeConnectionFromEnvironment >>= either fail pure)
+    (storeConnectionFromEnvironment >>= either (fail . show) pure)
     (pure . StoreConnection_Socket . StoreSocketPath)
 
 -- | Connect to the builder's daemon socket and run an action against

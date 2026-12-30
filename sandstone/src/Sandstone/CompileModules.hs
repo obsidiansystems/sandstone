@@ -33,6 +33,8 @@ import Prelude hiding (log)
 
 import Control.Monad.Trans.State
 import Control.Monad.Trans.Class
+import Data.Char (isAsciiLower, isAsciiUpper, isDigit)
+import Data.Function (on)
 import Data.Graph
 import Data.Map (Map)
 import Data.Map qualified as Map
@@ -472,12 +474,31 @@ substitutesEnvironment options
 -- characters that a store path name cannot, like an apostrophe or a
 -- letter outside ASCII, and it can start with a dot.
 storeNameify :: Text -> Text
-storeNameify = unStorePathName . sanitizeStorePathName storePathNameMaxLength
+storeNameify = unStorePathName . makeStorePathName storePathNameMaxLength
 
 -- | The name of a compile derivation, short enough for the path of its
 -- @interface@ output, which Nix names with @-interface@ appended.
 compileDerivationName :: Text -> StorePathName
-compileDerivationName = sanitizeStorePathName (storePathNameMaxLength - T.length "-interface") . ("compile-" <>)
+compileDerivationName = makeStorePathName (storePathNameMaxLength - T.length "-interface") . ("compile-" <>)
+
+-- | Make a store path name of at most the given length from any text.
+-- Replaces each run of invalid characters with @-@, keeps the end of a text
+-- that is too long, and drops leading dots. Returns @unknown@ if nothing is
+-- left.
+makeStorePathName :: Int -> Text -> StorePathName
+makeStorePathName maxLength text =
+  either (error . show) id $ mkStorePathName $ if T.null name then "unknown" else name
+  where
+    name =
+      T.dropWhile (== '.')
+      . T.takeEnd maxLength
+      . T.concat
+      . map (\run -> if T.all isValidCharacter run then run else "-")
+      . T.groupBy ((==) `on` isValidCharacter)
+      $ text
+    isValidCharacter character =
+      isAsciiLower character || isAsciiUpper character || isDigit character
+      || character `elem` ("+-._?=" :: String)
 
 -- | A word of a @bash -c@ script. A @ghc@ flag can contain spaces and
 -- parentheses, as a @-package-id@ argument with a module renaming does.
